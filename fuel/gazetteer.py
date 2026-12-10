@@ -14,6 +14,7 @@ place) and the land area, which later widens the match radius for big cities.
 import csv
 import io
 import re
+import unicodedata
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,11 +41,13 @@ _ABBREVIATIONS = [
 
 
 def name_key(name: str) -> str:
-    """Comparison key: lowercase, expand abbreviations, keep only letters and digits.
+    """Comparison key: strip accents, lowercase, expand abbreviations, keep letters and digits.
 
-    "Ft. Smith" -> "fortsmith", "Mc Calla" -> "mccalla", "De Forest" -> "deforest".
+    "Ft. Smith" -> "fortsmith", "Mc Calla" -> "mccalla", "Cañon City" -> "canoncity".
     """
-    s = name.lower().replace(".", " ")
+    # NFKD splits "ñ" into "n" + a combining tilde; dropping non-ASCII then drops the tilde.
+    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    s = s.lower().replace(".", " ")
     for pattern, replacement in _ABBREVIATIONS:
         s = re.sub(pattern, replacement, s)
     return re.sub(r"[^a-z0-9]", "", s)
@@ -78,6 +81,7 @@ class Location:
     lon: float
     area_sqmi: float
     source: str  # PLACE or COUNTY_SUBDIVISION
+    name: str = ""  # official Census name, e.g. "Chicago city", "Mahwah township"
 
 
 class Gazetteer:
@@ -98,6 +102,13 @@ class Gazetteer:
         key = (state.strip().upper(), name_key(city))
         return self._places.get(key) or self._cousubs.get(key)
 
+    def entries(self) -> dict[tuple[str, str], Location]:
+        """Every (state, name_key) -> Location that `lookup` can return, places winning.
+
+        Saved to the Place table so request-time lookups give exactly the same answers.
+        """
+        return self._cousubs | self._places
+
     @staticmethod
     def _index(rows, names_of, source: str) -> dict[tuple[str, str], Location]:
         """Map (state, name_key) -> Location.
@@ -113,6 +124,7 @@ class Gazetteer:
                 lon=float(row["INTPTLONG"]),
                 area_sqmi=float(row["ALAND_SQMI"]),
                 source=source,
+                name=row["NAME"],
             )
             for rank, name in enumerate(names_of(row)):
                 key = (row["USPS"], name_key(name))

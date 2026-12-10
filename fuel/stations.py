@@ -7,7 +7,7 @@ reads only the few cells around a point instead of scanning all ~6,450 stations.
 Everything here is plain Python/numpy except `get_station_index()`, which reads the
 `FuelStation` table (the Django import is inside it, so this module imports without Django).
 
-Loaded once, never reloaded: after `manage.py import_stations`, restart the server.
+Loaded once, never reloaded: after `manage.py import_data`, restart the server.
 """
 
 import functools

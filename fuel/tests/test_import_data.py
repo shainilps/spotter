@@ -7,10 +7,10 @@ from pathlib import Path
 from django.core.management import call_command
 from django.test import TestCase
 
-from fuel.models import FuelStation
+from fuel.models import FuelStation, Place
 
 
-class ImportStationsCommandTests(TestCase):
+class ImportDataCommandTests(TestCase):
     CSV = (
         "OPIS Truckstop ID,Truckstop Name,Address,City,State,Rack ID,Retail Price\n"
         '7,WOODSHED OF BIG CABIN,"I-44, EXIT 283 & US-69",Big Cabin,OK,307,3.00733333\n'
@@ -34,9 +34,18 @@ class ImportStationsCommandTests(TestCase):
                 "OK|Big Cabin town|43|A|1.2|36.5|-95.2",
                 "AZ|Gila Bend town|43|A|30.0|32.9|-112.7",
             ])
-            cousubs = self._zip(folder, "cousubs", "USPS|NAME|FUNCSTAT|ALAND_SQMI|INTPTLAT|INTPTLONG", [])
-            call_command("import_stations", csv=folder / "prices.csv",
-                         places=places, cousubs=cousubs, stdout=StringIO())
+            cousubs = self._zip(folder, "cousubs", "USPS|NAME|FUNCSTAT|ALAND_SQMI|INTPTLAT|INTPTLONG", [
+                "NJ|Mahwah township|A|25.6|41.1|-74.1",
+                "PR|Adjuntas barrio|A|1.0|18.2|-66.7",  # territory: not saved
+            ])
+            for _ in range(2):  # re-running replaces the tables, never duplicates rows
+                call_command("import_data", csv=folder / "prices.csv",
+                             places=places, cousubs=cousubs, stdout=StringIO())
+
+        places = {(p.state, p.name_key): p for p in Place.objects.all()}
+        self.assertEqual(set(places), {("OK", "bigcabin"), ("AZ", "gilabend"), ("NJ", "mahwah")})
+        self.assertEqual(places[("NJ", "mahwah")].name, "Mahwah township")
+        self.assertEqual(places[("NJ", "mahwah")].source, "county_subdivision")
 
         self.assertEqual(FuelStation.objects.count(), 3)  # Canada dropped, duplicate merged
         self.assertFalse(FuelStation.objects.filter(state="AB").exists())

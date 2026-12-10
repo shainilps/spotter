@@ -1,12 +1,16 @@
-"""Load the OPIS fuel price CSV into the FuelStation table.
+"""Build the Place and FuelStation tables from the files in data/.
 
-    uv run python manage.py import_stations
+    uv run python manage.py import_data
 
-Steps: read CSV -> keep US rows -> merge duplicate station IDs (lowest price
-wins) -> parse highways from the address -> look up coordinates in the Census
-Gazetteer -> replace the table contents in one transaction.
+Places: every US place/township name in the Census Gazetteer with its coordinates,
+used at request time to turn "Chicago, IL" into a point (no online geocoder).
 
-Runs fully offline in a few seconds, so it is safe to re-run any time.
+Stations: read the OPIS price CSV -> keep US rows -> merge duplicate station IDs
+(lowest price wins) -> parse highways from the address -> look up coordinates with
+the same Gazetteer index.
+
+Both tables are replaced in one transaction. Runs fully offline in a few seconds, so
+it is safe to re-run any time (restart the server afterwards: see fuel/stations.py).
 """
 
 import csv
@@ -20,20 +24,14 @@ from django.db import transaction
 
 from fuel.gazetteer import Gazetteer
 from fuel.highways import parse_highways
-from fuel.models import FuelStation
-
-US_STATES = {
-    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL",
-    "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE",
-    "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD",
-    "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
-}
+from fuel.models import FuelStation, Place
+from fuel.states import US_STATES
 
 DATA_DIR = Path(settings.BASE_DIR) / "data"
 
 
 class Command(BaseCommand):
-    help = "Import fuel stations from the OPIS price CSV and locate them with the Census Gazetteer."
+    help = "Build the Place table from the Census Gazetteer and the FuelStation table from the price CSV."
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -79,12 +77,22 @@ class Command(BaseCommand):
                 )
             )
 
+        places = [
+            Place(state=state, name_key=key, name=loc.name, lat=loc.lat, lon=loc.lon,
+                  area_sqmi=loc.area_sqmi, source=loc.source)
+            for (state, key), loc in gazetteer.entries().items()
+            if state in US_STATES  # the Gazetteer also covers Puerto Rico
+        ]
+
         with transaction.atomic():  # all or nothing: never leave a half-imported table
+            Place.objects.all().delete()
+            Place.objects.bulk_create(places, batch_size=2000)
             FuelStation.objects.all().delete()
             FuelStation.objects.bulk_create(stations, batch_size=1000)
 
         total = len(stations)
         with_highway = sum(1 for s in stations if s.highways)
+        self.stdout.write(f"Place names saved:       {len(places)}")
         self.stdout.write(f"CSV rows read:           {len(rows) + non_us}")
         self.stdout.write(f"Non-US rows dropped:     {non_us}")
         self.stdout.write(f"Duplicate rows merged:   {len(rows) - total}")

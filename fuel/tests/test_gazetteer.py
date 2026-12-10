@@ -19,6 +19,10 @@ class NameKeyTests(SimpleTestCase):
         self.assertEqual(name_key("Mc Calla"), name_key("McCalla"))
         self.assertEqual(name_key("St Louis"), name_key("Saint Louis"))
 
+    def test_accents_are_ignored(self):
+        self.assertEqual(name_key("Cañon City"), name_key("Canon City"))
+        self.assertEqual(name_key("Española"), "espanola")
+
 
 class GazetteerTests(SimpleTestCase):
     def setUp(self):
@@ -63,3 +67,17 @@ class GazetteerTests(SimpleTestCase):
 
     def test_state_must_match(self):
         self.assertIsNone(self.gazetteer.lookup("Big Cabin", "TX"))
+
+
+class GazetteerEntriesTests(SimpleTestCase):
+    def test_entries_match_lookup_and_places_win(self):
+        g = Gazetteer(
+            place_rows=[place("NJ", "Mahwah village", 1.0, 1.0)],
+            cousub_rows=[cousub("NJ", "Mahwah township", 2.0, 2.0), cousub("NJ", "Teaneck township", 3.0, 3.0)],
+        )
+        entries = g.entries()
+        self.assertEqual(entries[("NJ", "mahwah")].source, PLACE)
+        self.assertEqual(entries[("NJ", "teaneck")].source, COUNTY_SUBDIVISION)
+        self.assertEqual(entries[("NJ", "teaneck")].name, "Teaneck township")
+        for (state, key), location in entries.items():
+            self.assertEqual(g.lookup(key, state), location)
