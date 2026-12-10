@@ -13,9 +13,11 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from fuel.matching import match_stations
 from fuel.places import PlaceError, resolve_place
 from fuel.routing import NoRouteFound, Route, RoutingUnavailable, fetch_route, make_client
 from fuel.serializers import RouteRequestSerializer
+from fuel.stations import get_station_index
 
 
 @functools.cache
@@ -78,8 +80,11 @@ class RouteView(APIView):
         except RoutingUnavailable as exc:
             return _error(str(exc), status.HTTP_502_BAD_GATEWAY)
 
+        matches = match_stations(route, get_station_index())
+
         return Response({
             "start": {"query": start.query, "resolved": start.label, "lat": start.lat, "lon": start.lon},
             "finish": {"query": finish.query, "resolved": finish.label, "lat": finish.lat, "lon": finish.lon},
             "route": _route_json(route),
+            "stations_on_route": len(matches),  # step 5 turns these into the chosen fuel stops
         })

@@ -5,7 +5,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from fuel.models import Place
-from fuel.tests import osrm_fixtures
+from fuel.tests import osrm_fixtures, station_fixtures
 
 URL = "/api/route/"
 
@@ -27,6 +27,15 @@ class RouteApiTests(TestCase):
 
     def setUp(self):
         self.api = APIClient()
+        # The test DB has no stations: use the snapshot of the real ones.
+        patcher = mock.patch("fuel.views.get_station_index", return_value=self.stations)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.stations = station_fixtures.load_index()
 
     def use_osrm(self, name=None, *, handler=None):
         """Point the view at a mock OSRM; returns the list of requests it received."""
@@ -65,6 +74,7 @@ class RouteApiTests(TestCase):
         self.assertAlmostEqual(data["route"]["distance_miles"], 961, delta=1)
         first = data["route"]["highways"][0]
         self.assertEqual(set(first), {"from_mile", "to_mile", "highways"})
+        self.assertGreater(data["stations_on_route"], 100)
 
     def test_coordinates_as_input(self):
         self.use_osrm("chicago_dallas")
