@@ -75,6 +75,27 @@ def _place_names(name: str, lsad: str) -> list[str]:
     return names
 
 
+def display_name(census_name: str, key: str) -> str | None:
+    """A typeable name for a Census record that looks up to `key` again, or None.
+
+    "Chicago city" -> "Chicago", "Mahwah township" -> "Mahwah", "Carson City" -> "Carson City".
+    Keeps the original capitalization; tries the same suffix rules the index uses.
+    """
+    base = re.sub(r"\s*\(balance\)$", "", census_name.strip(), flags=re.IGNORECASE)
+    base = re.sub(r"^(town|city|village) of\s+", "", base, flags=re.IGNORECASE)
+    options = [
+        re.sub(_PLACE_SUFFIX.pattern, "", base, flags=re.IGNORECASE),
+        re.sub(_COUSUB_SUFFIX.pattern, "", base, flags=re.IGNORECASE),
+        base,
+    ]
+    first_part = re.split(r"[-/]", options[0])[0].strip()  # consolidated city-counties
+    options.append(first_part)
+    for option in options:
+        if option and name_key(option) == key:
+            return option
+    return None
+
+
 @dataclass(frozen=True)
 class Location:
     lat: float

@@ -7,38 +7,51 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <style>
-    :root { --ink: #1d2433; --muted: #5d6677; --line: #e3e6ec; --accent: #1f6feb; --bg: #f6f7f9; }
+    :root { --ink: #1d2433; --muted: #5d6677; --line: #e3e6ec; --accent: #1f6feb; --bg: #f6f7f9;
+            --start: #1a7f37; --finish: #b42318; }
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
                  color: var(--ink); background: var(--bg); }
     .app { display: flex; height: 100%; }
-    aside { width: 360px; flex: none; overflow-y: auto; background: #fff; border-right: 1px solid var(--line);
+    aside { width: 370px; flex: none; overflow-y: auto; background: #fff; border-right: 1px solid var(--line);
             padding: 18px; }
-    #map { flex: 1; }
+    #map { flex: 1; cursor: crosshair; }
     h1 { font-size: 18px; margin: 0 0 12px; }
-    form { display: grid; gap: 8px; margin-bottom: 14px; }
-    label { font-size: 12px; color: var(--muted); }
+    form { display: grid; gap: 6px; margin-bottom: 12px; }
+    label { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .field { position: relative; }
     input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
-    button { padding: 9px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit;
+    input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+    .suggest { position: absolute; z-index: 1000; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px 0;
+               list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 6px;
+               box-shadow: 0 6px 18px rgba(0,0,0,.12); }
+    .suggest li { padding: 6px 10px; cursor: pointer; border: 0; display: block; }
+    .suggest li[aria-selected="true"], .suggest li:hover { background: var(--bg); }
+    .row { display: flex; gap: 6px; margin-top: 4px; }
+    button { padding: 9px 12px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit;
              font-weight: 600; cursor: pointer; }
-    .hint { color: var(--muted); font-size: 12px; margin: 0; }
+    button.secondary { background: var(--bg); color: var(--ink); font-weight: 500; }
+    button[type="submit"] { flex: 1; }
+    .hint { color: var(--muted); font-size: 12px; margin: 0 0 12px; }
     .status { padding: 10px 12px; border-radius: 6px; background: var(--bg); margin-bottom: 12px; }
     .status.error { background: #fdecec; color: #8a1c1c; }
     .totals { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
     .tile { background: var(--bg); border-radius: 6px; padding: 8px 10px; }
     .tile b { display: block; font-size: 17px; }
     .tile span { font-size: 12px; color: var(--muted); }
-    ol { list-style: none; padding: 0; margin: 0; }
-    li { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); cursor: pointer; }
+    .ends { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+    ol.stops { list-style: none; padding: 0; margin: 0; }
+    ol.stops li { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); cursor: pointer; }
     .num { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff;
            display: grid; place-items: center; font-size: 12px; font-weight: 700; }
     .meta { color: var(--muted); font-size: 12px; }
     .pin { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; border: 2px solid #fff;
            box-shadow: 0 1px 4px rgba(0,0,0,.35); display: grid; place-items: center; font: 700 12px system-ui; }
-    .pin.end { background: #1a7f37; } .pin.end.finish { background: #b42318; }
+    .pin.start { background: var(--start); } .pin.finish { background: var(--finish); }
     @media (max-width: 720px) {
       .app { flex-direction: column; }
-      aside { width: auto; max-height: 50%; border-right: 0; border-bottom: 1px solid var(--line); }
+      aside { width: auto; max-height: 55%; border-right: 0; border-bottom: 1px solid var(--line); }
     }
   </style>
 </head>
@@ -46,14 +59,26 @@
 <div class="app">
   <aside>
     <h1>Fuel Route Planner</h1>
-    <form method="get" action="">
-      <label for="start">Start</label>
-      <input id="start" name="start" value="{{ start }}" placeholder="Chicago, IL" required>
-      <label for="finish">Finish</label>
-      <input id="finish" name="finish" value="{{ finish }}" placeholder="Dallas, TX" required>
-      <button type="submit">Plan route</button>
-      <p class="hint">"City, ST", "City, State" or "lat,lon". 500-mile range, 10 mpg, starts with a full tank.</p>
+    <form id="trip" autocomplete="off">
+      <label for="start"><span class="dot" style="background:var(--start)"></span>Start</label>
+      <div class="field">
+        <input id="start" name="start" value="{{ start }}" placeholder="Search a city, or click the map"
+               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="start-list">
+        <ul id="start-list" class="suggest" role="listbox" hidden></ul>
+      </div>
+      <label for="finish"><span class="dot" style="background:var(--finish)"></span>Finish</label>
+      <div class="field">
+        <input id="finish" name="finish" value="{{ finish }}" placeholder="Search a city, or click the map"
+               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="finish-list">
+        <ul id="finish-list" class="suggest" role="listbox" hidden></ul>
+      </div>
+      <div class="row">
+        <button type="submit">Plan route</button>
+        <button type="button" class="secondary" id="swap" title="Swap start and finish">⇅</button>
+        <button type="button" class="secondary" id="clear">Clear</button>
+      </div>
     </form>
+    <p class="hint" id="click-hint"></p>
     <div id="status" class="status" hidden></div>
     <div id="summary" hidden>
       <div class="totals">
@@ -62,17 +87,25 @@
         <div class="tile"><b id="distance"></b><span>distance</span></div>
         <div class="tile"><b id="stop-count"></b><span>fuel stops</span></div>
       </div>
-      <ol id="stops"></ol>
+      <p class="ends" id="ends"></p>
+      <ol class="stops" id="stops"></ol>
     </div>
+    <p class="hint">500-mile range, 10 mpg, starts with a full tank. Prices from the provided fuel list.</p>
   </aside>
   <div id="map"></div>
 </div>
 
 {{ api_url|json_script:"api-url" }}
+{{ places_url|json_script:"places-url" }}
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script>
 "use strict";
+
+const API_URL = JSON.parse(document.getElementById("api-url").textContent);
+const PLACES_URL = JSON.parse(document.getElementById("places-url").textContent);
+
+// ---------- helpers ----------
 
 // Google encoded polyline -> [[lat, lon], ...]. OSRM's "polyline6" uses 6 decimals.
 function decodePolyline(encoded, precision) {
@@ -96,7 +129,7 @@ function decodePolyline(encoded, precision) {
   return points;
 }
 
-// Build DOM nodes with textContent only: station names come from data and are never HTML.
+// Build DOM nodes with textContent only: names come from data and are never treated as HTML.
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -105,10 +138,149 @@ function el(tag, className, text) {
 }
 
 const money = (x) => "$" + Number(x).toFixed(2);
+const coordText = (latlng) => latlng.lat.toFixed(5) + "," + latlng.lng.toFixed(5);
 
 function pinIcon(label, extraClass) {
   const div = el("div", "pin " + (extraClass || ""), label);
   return L.divIcon({ html: div, className: "", iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -12] });
+}
+
+// ---------- map ----------
+
+const map = L.map("map").setView([39.5, -98.35], 4);  // the lower 48
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 18,
+  // OSM's tile policy requires a Referer. Django sends "Referrer-Policy: same-origin", which
+  // strips it from cross-site requests, so tiles get blocked. Send just the origin for tiles.
+  referrerPolicy: "strict-origin-when-cross-origin",
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+}).addTo(map);
+
+const tripLayer = L.layerGroup().addTo(map);   // route line + stop markers, replaced on each plan
+const inputs = { start: document.getElementById("start"), finish: document.getElementById("finish") };
+const endMarkers = { start: null, finish: null };
+
+// Draggable S / F markers. Dragging one turns that end into the exact "lat,lon" and re-plans.
+function setEndMarker(which, latlng, popupText) {
+  if (!endMarkers[which]) {
+    endMarkers[which] = L.marker(latlng, {
+      icon: pinIcon(which === "start" ? "S" : "F", which), draggable: true, zIndexOffset: 1000,
+    }).addTo(map);
+    endMarkers[which].on("dragend", (e) => {
+      inputs[which].value = coordText(e.target.getLatLng().wrap());
+      submitTrip();
+    });
+  } else {
+    endMarkers[which].setLatLng(latlng);
+  }
+  if (popupText) endMarkers[which].bindPopup(el("span", "", popupText));
+}
+
+function removeEndMarker(which) {
+  if (endMarkers[which]) { map.removeLayer(endMarkers[which]); endMarkers[which] = null; }
+}
+
+// Click to set points: the first click sets the start, the second the finish (then plans);
+// a third click starts a new trip from that point.
+const clickHint = document.getElementById("click-hint");
+function nextClickTarget() {
+  if (!inputs.start.value.trim()) return "start";
+  if (!inputs.finish.value.trim()) return "finish";
+  return "restart";
+}
+function updateClickHint() {
+  const target = nextClickTarget();
+  clickHint.textContent = target === "start" ? "Tip: click the map to set the start."
+    : target === "finish" ? "Now click the map to set the finish."
+    : "Click the map to start a new trip from there, or drag S / F to adjust.";
+}
+
+map.on("click", (e) => {
+  const latlng = e.latlng.wrap();
+  const target = nextClickTarget();
+  if (target === "restart") {
+    inputs.finish.value = "";
+    removeEndMarker("finish");
+    tripLayer.clearLayers();
+    document.getElementById("summary").hidden = true;
+    inputs.start.value = coordText(latlng);
+    setEndMarker("start", latlng);
+  } else {
+    inputs[target].value = coordText(latlng);
+    setEndMarker(target, latlng);
+    if (target === "finish") submitTrip();
+  }
+  updateClickHint();
+});
+
+// ---------- search suggestions ----------
+
+function attachSuggestions(input) {
+  const list = document.getElementById(input.id + "-list");
+  let timer = null, controller = null, items = [], active = -1;
+
+  function close() {
+    list.hidden = true; list.replaceChildren(); items = []; active = -1;
+    input.setAttribute("aria-expanded", "false");
+  }
+  function choose(item) {
+    input.value = item.query;
+    close();
+    setEndMarker(input.id, [item.lat, item.lon], item.label);
+    updateClickHint();
+    if (inputs.start.value.trim() && inputs.finish.value.trim()) submitTrip();
+  }
+  function highlight(index) {
+    active = index;
+    [...list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === active)));
+  }
+
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) { close(); return; }
+    timer = setTimeout(async () => {          // wait until typing pauses
+      if (controller) controller.abort();       // drop a slower, older request
+      controller = new AbortController();
+      try {
+        const response = await fetch(PLACES_URL + "?" + new URLSearchParams({ q }),
+                                     { headers: { Accept: "application/json" }, signal: controller.signal });
+        items = (await response.json()).results || [];
+      } catch (err) {
+        if (err.name !== "AbortError") close();
+        return;
+      }
+      list.replaceChildren(...items.map((item, i) => {
+        const li = el("li", "", item.label);
+        li.setAttribute("role", "option");
+        li.addEventListener("mousedown", (ev) => { ev.preventDefault(); choose(item); });
+        return li;
+      }));
+      list.hidden = items.length === 0;
+      input.setAttribute("aria-expanded", String(items.length > 0));
+      active = -1;
+    }, 200);
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (list.hidden) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); highlight(Math.min(active + 1, items.length - 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); highlight(Math.max(active - 1, 0)); }
+    else if (e.key === "Enter" && active >= 0) { e.preventDefault(); choose(items[active]); }
+    else if (e.key === "Escape") { close(); }
+  });
+  input.addEventListener("blur", () => setTimeout(close, 100));
+}
+attachSuggestions(inputs.start);
+attachSuggestions(inputs.finish);
+
+// ---------- planning ----------
+
+const statusBox = document.getElementById("status");
+function showStatus(message, isError) {
+  statusBox.textContent = message;
+  statusBox.className = "status" + (isError ? " error" : "");
+  statusBox.hidden = false;
 }
 
 function stopPopup(stop, number) {
@@ -120,40 +292,18 @@ function stopPopup(stop, number) {
   return box;
 }
 
-function endPopup(label, place) {
-  const box = el("div");
-  box.append(el("b", "", label), el("br"), el("span", "", place.resolved));
-  return box;
-}
-
-const map = L.map("map").setView([39.5, -98.35], 4);  // the lower 48
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  maxZoom: 18,
-  // OSM's tile policy requires a Referer. Django sends "Referrer-Policy: same-origin", which
-  // strips it from cross-site requests, so tiles get blocked. Send just the origin for tiles.
-  referrerPolicy: "strict-origin-when-cross-origin",
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-}).addTo(map);
-
-const statusBox = document.getElementById("status");
-function showStatus(message, isError) {
-  statusBox.textContent = message;
-  statusBox.className = "status" + (isError ? " error" : "");
-  statusBox.hidden = false;
-}
-
 function draw(data) {
+  tripLayer.clearLayers();
   const line = decodePolyline(data.geometry.polyline, 6);
-  const route = L.polyline(line, { color: "#1f6feb", weight: 4, opacity: 0.8 }).addTo(map);
-  L.marker([data.start.lat, data.start.lon], { icon: pinIcon("S", "end") })
-    .bindPopup(endPopup("Start", data.start)).addTo(map);
-  L.marker([data.finish.lat, data.finish.lon], { icon: pinIcon("F", "end finish") })
-    .bindPopup(endPopup("Finish", data.finish)).addTo(map);
+  const route = L.polyline(line, { color: "#1f6feb", weight: 4, opacity: 0.8 }).addTo(tripLayer);
+  setEndMarker("start", [data.start.lat, data.start.lon], "Start: " + data.start.resolved);
+  setEndMarker("finish", [data.finish.lat, data.finish.lon], "Finish: " + data.finish.resolved);
 
   const list = document.getElementById("stops");
+  list.replaceChildren();
   data.fuel_stops.forEach((stop, i) => {
     const marker = L.marker([stop.lat, stop.lon], { icon: pinIcon(String(i + 1)) })
-      .bindPopup(stopPopup(stop, i + 1)).addTo(map);
+      .bindPopup(stopPopup(stop, i + 1)).addTo(tripLayer);
     const item = el("li");
     const text = el("div");
     text.append(el("div", "", stop.name),
@@ -171,28 +321,80 @@ function draw(data) {
   document.getElementById("total-gallons").textContent = data.total_gallons;
   document.getElementById("distance").textContent = data.distance_miles + " mi";
   document.getElementById("stop-count").textContent = data.fuel_stops.length;
+  document.getElementById("ends").textContent = data.start.resolved + "  →  " + data.finish.resolved;
   document.getElementById("summary").hidden = false;
   statusBox.hidden = true;
   map.fitBounds(route.getBounds(), { padding: [30, 30] });
 }
 
-async function plan() {
-  const params = new URLSearchParams(window.location.search);
-  if (!params.get("start") || !params.get("finish")) return;  // just the form
+let planController = null;
+async function plan(start, finish) {
+  if (planController) planController.abort();   // a newer trip replaces one still loading
+  planController = new AbortController();
   showStatus("Planning route…");
-  const apiUrl = JSON.parse(document.getElementById("api-url").textContent);
-  const query = new URLSearchParams({ start: params.get("start"), finish: params.get("finish") });
   try {
-    const response = await fetch(apiUrl + "?" + query, { headers: { Accept: "application/json" } });
+    const response = await fetch(API_URL + "?" + new URLSearchParams({ start, finish }),
+                                 { headers: { Accept: "application/json" }, signal: planController.signal });
     const data = await response.json();
-    if (!response.ok) { showStatus(data.error || "Something went wrong.", true); return; }
+    if (!response.ok) {
+      tripLayer.clearLayers();
+      document.getElementById("summary").hidden = true;
+      showStatus(data.error || "Something went wrong.", true);
+      return;
+    }
     draw(data);
   } catch (err) {
-    showStatus("Could not reach the API: " + err.message, true);
+    if (err.name !== "AbortError") showStatus("Could not reach the API: " + err.message, true);
   }
 }
 
-plan();
+// Plan from the inputs and put the trip in the URL, so the page can be shared or bookmarked.
+function submitTrip() {
+  const start = inputs.start.value.trim(), finish = inputs.finish.value.trim();
+  if (!start || !finish) { showStatus("Set both a start and a finish.", true); return; }
+  const query = new URLSearchParams({ start, finish });
+  if (window.location.search !== "?" + query) history.pushState(null, "", "?" + query);
+  plan(start, finish);
+}
+
+document.getElementById("trip").addEventListener("submit", (e) => { e.preventDefault(); submitTrip(); });
+
+document.getElementById("swap").addEventListener("click", () => {
+  [inputs.start.value, inputs.finish.value] = [inputs.finish.value, inputs.start.value];
+  const s = endMarkers.start && endMarkers.start.getLatLng();
+  const f = endMarkers.finish && endMarkers.finish.getLatLng();
+  removeEndMarker("start"); removeEndMarker("finish");
+  if (f) setEndMarker("start", f);
+  if (s) setEndMarker("finish", s);
+  if (inputs.start.value && inputs.finish.value) submitTrip();
+  updateClickHint();
+});
+
+function clearTrip() {
+  removeEndMarker("start"); removeEndMarker("finish");
+  tripLayer.clearLayers();
+  document.getElementById("summary").hidden = true;
+  statusBox.hidden = true;
+}
+
+document.getElementById("clear").addEventListener("click", () => {
+  inputs.start.value = inputs.finish.value = "";
+  clearTrip();
+  history.pushState(null, "", window.location.pathname);
+  updateClickHint();
+});
+
+// Back / forward buttons re-plan the trip in the URL.
+function planFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  inputs.start.value = params.get("start") || "";
+  inputs.finish.value = params.get("finish") || "";
+  if (inputs.start.value && inputs.finish.value) plan(inputs.start.value, inputs.finish.value);
+  else clearTrip();
+  updateClickHint();
+}
+window.addEventListener("popstate", planFromUrl);
+planFromUrl();
 </script>
 </body>
 </html>

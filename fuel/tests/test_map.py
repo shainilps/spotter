@@ -25,7 +25,9 @@ class MapPageTests(SimpleTestCase):
         self.assertEqual(response.headers["Referrer-Policy"], "same-origin")
         self.assertIn('referrerPolicy: "strict-origin-when-cross-origin"', html)
         self.assertIn('<script id="api-url" type="application/json">"/api/route/"</script>', html)
+        self.assertIn('<script id="places-url" type="application/json">"/api/places/"</script>', html)
         self.assertIn('value="Chicago, IL"', html)  # form is pre-filled from the URL
+        self.assertIn('map.on("click"', html)  # click-to-plan
 
     def test_without_a_trip_it_is_just_the_form(self):
         response = self.get()

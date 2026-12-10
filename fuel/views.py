@@ -19,7 +19,7 @@ from rest_framework.views import APIView
 
 from fuel.matching import MatchedStation, match_stations
 from fuel.optimizer import FuelPlan, NoFeasiblePlan, PricePoint, plan_fuel, summarize
-from fuel.places import PlaceError, resolve_place
+from fuel.places import PlaceError, resolve_place, search_places
 from fuel.routing import NoRouteFound, RoutingUnavailable, fetch_route, make_client
 from fuel.serializers import RouteRequestSerializer
 from fuel.stations import StationIndex, get_station_index
@@ -127,6 +127,13 @@ class RouteView(APIView):
         })
 
 
+class PlaceSearchView(APIView):
+    """`/api/places/?q=chic`: suggestions for the start/finish boxes (offline, Place table)."""
+
+    def get(self, request: Request) -> Response:
+        return Response({"results": search_places(request.query_params.get("q", "")[:100])})
+
+
 def map_page(request: HttpRequest) -> HttpResponse:
     """`/map/?start=...&finish=...`: an HTML page that calls `/api/route/` and draws the result.
 
@@ -136,4 +143,5 @@ def map_page(request: HttpRequest) -> HttpResponse:
         "start": request.GET.get("start", ""),
         "finish": request.GET.get("finish", ""),
         "api_url": reverse("route"),
+        "places_url": reverse("places"),
     })
