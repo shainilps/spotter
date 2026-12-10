@@ -1,0 +1,21 @@
+[project]
+name = "spotter"
+description = "Fuel Route Planner"
+version = "0.0.0"
+requires-python = ">=3.14"
+dependencies = [
+    "django>=6.1.4",
+    "djangorestframework>=3.18.3",
+    "gunicorn>=27.0.1",
+    "httpx>=0.29.0",
+    "numpy>=2.5.5",
+]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+
+[dependency-groups]
+dev = [
+    "django-types>=0.25.0",
+]
