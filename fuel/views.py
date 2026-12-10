@@ -1,6 +1,6 @@
 """HTTP layer: validate input, resolve places, make the one routing call, build the response.
 
-The planning logic lives in plain modules (`places`, `routing`, later matching/optimizer);
+The planning logic lives in plain modules (`places`, `routing`, `matching`, `optimizer`);
 this file only translates between HTTP and those modules.
 """
 
@@ -14,10 +14,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from fuel.matching import match_stations
+from fuel.optimizer import FuelPlan, NoFeasiblePlan, PricePoint, plan_fuel, summarize
 from fuel.places import PlaceError, resolve_place
-from fuel.routing import NoRouteFound, Route, RoutingUnavailable, fetch_route, make_client
+from fuel.routing import NoRouteFound, RoutingUnavailable, fetch_route, make_client
 from fuel.serializers import RouteRequestSerializer
-from fuel.stations import get_station_index
+from fuel.stations import StationIndex, get_station_index
 
 
 @functools.cache
@@ -30,20 +31,24 @@ def _error(message: str, http_status: int, **extra) -> Response:
     return Response({"error": message, **extra}, status=http_status)
 
 
-def _route_json(route: Route) -> dict:
-    return {
-        "distance_miles": round(route.distance_miles, 1),
-        "duration_hours": round(route.duration_hours, 2),
-        "points": len(route.lat),
-        "highways": [
-            {
-                "from_mile": round(s.start_mile, 1),
-                "to_mile": round(s.end_mile, 1),
-                "highways": list(s.highways),
-            }
-            for s in route.stretches
-        ],
-    }
+def _stops_json(plan: FuelPlan, index: StationIndex) -> list[dict]:
+    stops = []
+    for purchase, cost in zip(plan.purchases, plan.costs):
+        s = index.stations[purchase.key]
+        stops.append({
+            "mile": round(purchase.mile, 1),
+            "name": s.name,
+            "address": s.address,
+            "city": s.city,
+            "state": s.state,
+            "lat": s.lat,  # town centre (stations are geocoded to their town)
+            "lon": s.lon,
+            "price_per_gallon": round(purchase.price, 3),
+            "gallons": round(purchase.gallons, 2),
+            "cost": cost,
+            "fuel_on_arrival_gallons": round(purchase.fuel_on_arrival, 2),
+        })
+    return stops
 
 
 class RouteView(APIView):
@@ -80,11 +85,29 @@ class RouteView(APIView):
         except RoutingUnavailable as exc:
             return _error(str(exc), status.HTTP_502_BAD_GATEWAY)
 
-        matches = match_stations(route, get_station_index())
+        index = get_station_index()
+        matches = match_stations(route, index)
+        points = [PricePoint(m.mile, float(index.price[m.index]), m.index) for m in matches]
+        try:
+            plan = summarize(plan_fuel(
+                points, route.distance_miles, settings.VEHICLE_RANGE_MILES, settings.VEHICLE_MPG,
+            ))
+        except NoFeasiblePlan as exc:
+            gap = {"from_mile": round(exc.from_mile, 1), "to_mile": round(exc.to_mile, 1)}
+            return _error(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY, gap=gap)
 
         return Response({
             "start": {"query": start.query, "resolved": start.label, "lat": start.lat, "lon": start.lon},
             "finish": {"query": finish.query, "resolved": finish.label, "lat": finish.lat, "lon": finish.lon},
-            "route": _route_json(route),
-            "stations_on_route": len(matches),  # step 5 turns these into the chosen fuel stops
+            "distance_miles": round(route.distance_miles, 1),
+            "duration_hours": round(route.duration_hours, 2),
+            "vehicle": {
+                "range_miles": settings.VEHICLE_RANGE_MILES,
+                "mpg": settings.VEHICLE_MPG,
+                "starts_with_full_tank": True,
+            },
+            "fuel_stops": _stops_json(plan, index),
+            "total_gallons": round(plan.total_gallons, 2),
+            "total_cost": plan.total_cost,
+            "stations_on_route": len(matches),
         })
