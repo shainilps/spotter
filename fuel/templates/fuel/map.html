@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fuel Route Planner</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <style>
+    :root { --ink: #1d2433; --muted: #5d6677; --line: #e3e6ec; --accent: #1f6feb; --bg: #f6f7f9; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+                 color: var(--ink); background: var(--bg); }
+    .app { display: flex; height: 100%; }
+    aside { width: 360px; flex: none; overflow-y: auto; background: #fff; border-right: 1px solid var(--line);
+            padding: 18px; }
+    #map { flex: 1; }
+    h1 { font-size: 18px; margin: 0 0 12px; }
+    form { display: grid; gap: 8px; margin-bottom: 14px; }
+    label { font-size: 12px; color: var(--muted); }
+    input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+    button { padding: 9px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit;
+             font-weight: 600; cursor: pointer; }
+    .hint { color: var(--muted); font-size: 12px; margin: 0; }
+    .status { padding: 10px 12px; border-radius: 6px; background: var(--bg); margin-bottom: 12px; }
+    .status.error { background: #fdecec; color: #8a1c1c; }
+    .totals { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+    .tile { background: var(--bg); border-radius: 6px; padding: 8px 10px; }
+    .tile b { display: block; font-size: 17px; }
+    .tile span { font-size: 12px; color: var(--muted); }
+    ol { list-style: none; padding: 0; margin: 0; }
+    li { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); cursor: pointer; }
+    .num { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff;
+           display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+    .meta { color: var(--muted); font-size: 12px; }
+    .pin { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; border: 2px solid #fff;
+           box-shadow: 0 1px 4px rgba(0,0,0,.35); display: grid; place-items: center; font: 700 12px system-ui; }
+    .pin.end { background: #1a7f37; } .pin.end.finish { background: #b42318; }
+    @media (max-width: 720px) {
+      .app { flex-direction: column; }
+      aside { width: auto; max-height: 50%; border-right: 0; border-bottom: 1px solid var(--line); }
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <h1>Fuel Route Planner</h1>
+    <form method="get" action="">
+      <label for="start">Start</label>
+      <input id="start" name="start" value="{{ start }}" placeholder="Chicago, IL" required>
+      <label for="finish">Finish</label>
+      <input id="finish" name="finish" value="{{ finish }}" placeholder="Dallas, TX" required>
+      <button type="submit">Plan route</button>
+      <p class="hint">"City, ST", "City, State" or "lat,lon". 500-mile range, 10 mpg, starts with a full tank.</p>
+    </form>
+    <div id="status" class="status" hidden></div>
+    <div id="summary" hidden>
+      <div class="totals">
+        <div class="tile"><b id="total-cost"></b><span>total fuel cost</span></div>
+        <div class="tile"><b id="total-gallons"></b><span>gallons bought</span></div>
+        <div class="tile"><b id="distance"></b><span>distance</span></div>
+        <div class="tile"><b id="stop-count"></b><span>fuel stops</span></div>
+      </div>
+      <ol id="stops"></ol>
+    </div>
+  </aside>
+  <div id="map"></div>
+</div>
+
+{{ api_url|json_script:"api-url" }}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+"use strict";
+
+// Google encoded polyline -> [[lat, lon], ...]. OSRM's "polyline6" uses 6 decimals.
+function decodePolyline(encoded, precision) {
+  const factor = Math.pow(10, precision), points = [];
+  let index = 0, lat = 0, lon = 0;
+  while (index < encoded.length) {
+    const deltas = [];
+    for (let k = 0; k < 2; k++) {
+      let result = 0, shift = 0, byte;
+      do {
+        byte = encoded.charCodeAt(index++) - 63;
+        result |= (byte & 0x1f) << shift;
+        shift += 5;
+      } while (byte >= 0x20);
+      deltas.push(result & 1 ? ~(result >> 1) : result >> 1);
+    }
+    lat += deltas[0];
+    lon += deltas[1];
+    points.push([lat / factor, lon / factor]);
+  }
+  return points;
+}
+
+// Build DOM nodes with textContent only: station names come from data and are never HTML.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+const money = (x) => "$" + Number(x).toFixed(2);
+
+function pinIcon(label, extraClass) {
+  const div = el("div", "pin " + (extraClass || ""), label);
+  return L.divIcon({ html: div, className: "", iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -12] });
+}
+
+function stopPopup(stop, number) {
+  const box = el("div");
+  box.append(el("b", "", number + ". " + stop.name), el("br"),
+             el("span", "", stop.address + ", " + stop.city + ", " + stop.state), el("br"),
+             el("span", "", "Mile " + stop.mile + " · $" + stop.price_per_gallon.toFixed(3) + "/gal"), el("br"),
+             el("span", "", "Buy " + stop.gallons + " gal = " + money(stop.cost)));
+  return box;
+}
+
+function endPopup(label, place) {
+  const box = el("div");
+  box.append(el("b", "", label), el("br"), el("span", "", place.resolved));
+  return box;
+}
+
+const map = L.map("map").setView([39.5, -98.35], 4);  // the lower 48
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 18,
+  // OSM's tile policy requires a Referer. Django sends "Referrer-Policy: same-origin", which
+  // strips it from cross-site requests, so tiles get blocked. Send just the origin for tiles.
+  referrerPolicy: "strict-origin-when-cross-origin",
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+}).addTo(map);
+
+const statusBox = document.getElementById("status");
+function showStatus(message, isError) {
+  statusBox.textContent = message;
+  statusBox.className = "status" + (isError ? " error" : "");
+  statusBox.hidden = false;
+}
+
+function draw(data) {
+  const line = decodePolyline(data.geometry.polyline, 6);
+  const route = L.polyline(line, { color: "#1f6feb", weight: 4, opacity: 0.8 }).addTo(map);
+  L.marker([data.start.lat, data.start.lon], { icon: pinIcon("S", "end") })
+    .bindPopup(endPopup("Start", data.start)).addTo(map);
+  L.marker([data.finish.lat, data.finish.lon], { icon: pinIcon("F", "end finish") })
+    .bindPopup(endPopup("Finish", data.finish)).addTo(map);
+
+  const list = document.getElementById("stops");
+  data.fuel_stops.forEach((stop, i) => {
+    const marker = L.marker([stop.lat, stop.lon], { icon: pinIcon(String(i + 1)) })
+      .bindPopup(stopPopup(stop, i + 1)).addTo(map);
+    const item = el("li");
+    const text = el("div");
+    text.append(el("div", "", stop.name),
+                el("div", "meta", stop.city + ", " + stop.state + " · mile " + stop.mile),
+                el("div", "meta", stop.gallons + " gal × $" + stop.price_per_gallon.toFixed(3) + " = " + money(stop.cost)));
+    item.append(el("span", "num", String(i + 1)), text);
+    item.addEventListener("click", () => { map.setView(marker.getLatLng(), 11); marker.openPopup(); });
+    list.append(item);
+  });
+  if (!data.fuel_stops.length) {
+    list.append(el("li", "meta", "No stops needed: the starting full tank covers the trip."));
+  }
+
+  document.getElementById("total-cost").textContent = money(data.total_cost);
+  document.getElementById("total-gallons").textContent = data.total_gallons;
+  document.getElementById("distance").textContent = data.distance_miles + " mi";
+  document.getElementById("stop-count").textContent = data.fuel_stops.length;
+  document.getElementById("summary").hidden = false;
+  statusBox.hidden = true;
+  map.fitBounds(route.getBounds(), { padding: [30, 30] });
+}
+
+async function plan() {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.get("start") || !params.get("finish")) return;  // just the form
+  showStatus("Planning route…");
+  const apiUrl = JSON.parse(document.getElementById("api-url").textContent);
+  const query = new URLSearchParams({ start: params.get("start"), finish: params.get("finish") });
+  try {
+    const response = await fetch(apiUrl + "?" + query, { headers: { Accept: "application/json" } });
+    const data = await response.json();
+    if (!response.ok) { showStatus(data.error || "Something went wrong.", true); return; }
+    draw(data);
+  } catch (err) {
+    showStatus("Could not reach the API: " + err.message, true);
+  }
+}
+
+plan();
+</script>
+</body>
+</html>

@@ -5,15 +5,19 @@ this file only translates between HTTP and those modules.
 """
 
 import functools
+from urllib.parse import urlencode
 
 import httpx
 from django.conf import settings
+from django.http import HttpRequest, HttpResponse
+from django.shortcuts import render
+from django.urls import reverse
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from fuel.matching import match_stations
+from fuel.matching import MatchedStation, match_stations
 from fuel.optimizer import FuelPlan, NoFeasiblePlan, PricePoint, plan_fuel, summarize
 from fuel.places import PlaceError, resolve_place
 from fuel.routing import NoRouteFound, RoutingUnavailable, fetch_route, make_client
@@ -31,18 +35,22 @@ def _error(message: str, http_status: int, **extra) -> Response:
     return Response({"error": message, **extra}, status=http_status)
 
 
-def _stops_json(plan: FuelPlan, index: StationIndex) -> list[dict]:
+def _stops_json(plan: FuelPlan, index: StationIndex, matches: list[MatchedStation]) -> list[dict]:
+    by_station = {m.index: m for m in matches}
     stops = []
     for purchase, cost in zip(plan.purchases, plan.costs):
         s = index.stations[purchase.key]
+        on_route = by_station[purchase.key]
         stops.append({
             "mile": round(purchase.mile, 1),
             "name": s.name,
             "address": s.address,
             "city": s.city,
             "state": s.state,
-            "lat": s.lat,  # town centre (stations are geocoded to their town)
-            "lon": s.lon,
+            # The point on the route at this mile. The CSV has no coordinates; the town centre
+            # (what we geocoded) can be miles off the highway, so the route point is closer.
+            "lat": round(on_route.lat, 6),
+            "lon": round(on_route.lon, 6),
             "price_per_gallon": round(purchase.price, 3),
             "gallons": round(purchase.gallons, 2),
             "cost": cost,
@@ -65,6 +73,7 @@ class RouteView(APIView):
         return self._plan(request.data)
 
     def _plan(self, data) -> Response:
+        request = self.request
         serializer = RouteRequestSerializer(data=data)
         if not serializer.is_valid():
             return _error("Invalid input.", status.HTTP_400_BAD_REQUEST, fields=serializer.errors)
@@ -106,8 +115,25 @@ class RouteView(APIView):
                 "mpg": settings.VEHICLE_MPG,
                 "starts_with_full_tank": True,
             },
-            "fuel_stops": _stops_json(plan, index),
+            "fuel_stops": _stops_json(plan, index, matches),
             "total_gallons": round(plan.total_gallons, 2),
             "total_cost": plan.total_cost,
             "stations_on_route": len(matches),
+            "map_url": request.build_absolute_uri(
+                reverse("map") + "?" + urlencode({"start": start.query, "finish": finish.query})
+            ),
+            # Google encoded polyline with 6 decimals (as OSRM sends it): decode to [lat, lon].
+            "geometry": {"encoding": "polyline6", "polyline": route.geometry},
         })
+
+
+def map_page(request: HttpRequest) -> HttpResponse:
+    """`/map/?start=...&finish=...`: an HTML page that calls `/api/route/` and draws the result.
+
+    No planning happens here; the page is just another client of the JSON API.
+    """
+    return render(request, "fuel/map.html", {
+        "start": request.GET.get("start", ""),
+        "finish": request.GET.get("finish", ""),
+        "api_url": reverse("route"),
+    })

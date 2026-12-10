@@ -44,6 +44,8 @@ class MatchedStation:
     mile: float  # where along the route the stop is
     off_route_miles: float  # town centre -> that route point (geocoding error, not a detour)
     highway: str | None  # the shared highway, None for a distance-only match
+    lat: float  # the route point at `mile`: where the stop is drawn on the map
+    lon: float
 
 
 def resample(route: Route, spacing: float = SPACING_MILES) -> RoutePoints:
@@ -123,6 +125,8 @@ def match_stations(route: Route, index: StationIndex) -> list[MatchedStation]:
             mile=float(points.miles[point[b]]),
             off_route_miles=float(dist[b]),
             highway=shared[b],
+            lat=float(points.lat[point[b]]),
+            lon=float(points.lon[point[b]]),
         )
         for b in best
     ]

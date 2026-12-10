@@ -48,6 +48,7 @@ class Route:
     lat: np.ndarray  # route line, in driving order
     lon: np.ndarray
     stretches: list[HighwayStretch]
+    geometry: str = ""  # the same line, encoded as OSRM sent it (polyline6), for the map
 
 
 def decode_polyline(encoded: str, precision: int = 6) -> list[tuple[float, float]]:
@@ -112,6 +113,7 @@ def parse_osrm_route(data: dict) -> Route:
         lat=points[:, 0],
         lon=points[:, 1],
         stretches=_stretches(steps),
+        geometry=route["geometry"],
     )
 
 

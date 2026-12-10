@@ -1,12 +1,15 @@
 from unittest import mock
 
 import httpx
+import numpy as np
 from decimal import Decimal
 
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from fuel.geo import haversine_miles
 from fuel.models import Place
+from fuel.routing import decode_polyline
 from fuel.stations import StationIndex
 from fuel.tests import osrm_fixtures, station_fixtures
 
@@ -88,6 +91,21 @@ class RouteApiTests(TestCase):
         # The total is the sum of the per-stop costs (money as exact cents).
         self.assertEqual(Decimal(str(data["total_cost"])),
                          sum((Decimal(str(s["cost"])) for s in stops), Decimal("0")))
+
+    def test_map_url_and_geometry(self):
+        self.use_osrm("chicago_dallas")
+        data = self.api.get(URL, {"start": "Chicago, IL", "finish": "Dallas, TX"}).json()
+        self.assertEqual(data["map_url"], "http://testserver/map/?start=Chicago%2C+IL&finish=Dallas%2C+TX")
+
+        self.assertEqual(data["geometry"]["encoding"], "polyline6")
+        line = np.array(decode_polyline(data["geometry"]["polyline"], 6))
+        self.assertEqual(len(line), 9752)
+        self.assertAlmostEqual(line[0][0], 41.84, delta=0.05)  # starts in Chicago
+
+        # Stops are drawn on the route line, not at their (possibly off-route) town centre.
+        for stop in data["fuel_stops"]:
+            nearest = haversine_miles(stop["lat"], stop["lon"], line[:, 0], line[:, 1]).min()
+            self.assertLess(nearest, 0.5, stop["name"])
 
     def test_short_trip_costs_nothing(self):
         # A real 961-mile route, but pretend the tank holds 1,000 miles: no stops needed.

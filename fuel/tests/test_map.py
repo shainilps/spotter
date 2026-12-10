@@ -1,0 +1,42 @@
+from unittest import mock
+
+from django.test import SimpleTestCase
+
+
+class MapPageTests(SimpleTestCase):
+    """The map page is a client of the JSON API: rendering it must never plan or route."""
+
+    def get(self, params=None):
+        with mock.patch("fuel.views.routing_client") as client, \
+             mock.patch("fuel.views.get_station_index") as stations:
+            response = self.client.get("/map/", params or {})
+        client.assert_not_called()
+        stations.assert_not_called()
+        return response
+
+    def test_page_loads_leaflet_and_points_at_the_api(self):
+        response = self.get({"start": "Chicago, IL", "finish": "Dallas, TX"})
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("https://unpkg.com/leaflet@1.9.4/dist/leaflet.js", html)
+        self.assertIn('integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="', html)
+        self.assertIn("OpenStreetMap", html)  # tile attribution is required
+        # OSM blocks tile requests without a Referer; Django's default policy would strip it.
+        self.assertEqual(response.headers["Referrer-Policy"], "same-origin")
+        self.assertIn('referrerPolicy: "strict-origin-when-cross-origin"', html)
+        self.assertIn('<script id="api-url" type="application/json">"/api/route/"</script>', html)
+        self.assertIn('value="Chicago, IL"', html)  # form is pre-filled from the URL
+
+    def test_without_a_trip_it_is_just_the_form(self):
+        response = self.get()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('value=""', response.content.decode())
+
+    def test_input_is_escaped(self):
+        html = self.get({"start": '"><script>alert(1)</script>', "finish": "x"}).content.decode()
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&quot;&gt;&lt;script&gt;", html)
+
+    def test_home_redirects_to_the_map(self):
+        response = self.client.get("/")
+        self.assertRedirects(response, "/map/", fetch_redirect_response=False)

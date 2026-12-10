@@ -16,8 +16,13 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import include, path
+from django.views.generic import RedirectView
+
+from fuel.views import map_page
 
 urlpatterns = [
+    path('', RedirectView.as_view(pattern_name='map')),  # the home page is the map
     path('admin/', admin.site.urls),
     path('api/', include('fuel.urls')),
+    path('map/', map_page, name='map'),
 ]
