@@ -22,6 +22,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
+from fuel.caching import new_data_version
 from fuel.gazetteer import Gazetteer
 from fuel.highways import parse_highways
 from fuel.models import FuelStation, Place
@@ -89,6 +90,8 @@ class Command(BaseCommand):
             Place.objects.bulk_create(places, batch_size=2000)
             FuelStation.objects.all().delete()
             FuelStation.objects.bulk_create(stations, batch_size=1000)
+        # Plans cached from the old prices stop matching; cached routes stay valid.
+        new_data_version()
 
         total = len(stations)
         with_highway = sum(1 for s in stations if s.highways)
@@ -101,6 +104,7 @@ class Command(BaseCommand):
             n = sources[source]
             self.stdout.write(f"  located via {source:<19} {n:5d} ({n / total:.1%})")
         self.stdout.write(f"  with an I-/US- highway   {with_highway:5d} ({with_highway / total:.1%})")
+        self.stdout.write("Cached plans invalidated (cached routes kept). Restart the server.")
         self.stdout.write(self.style.SUCCESS("Import complete."))
 
     @staticmethod

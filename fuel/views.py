@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 
 import httpx
 from django.conf import settings
+from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
 from django.urls import reverse
@@ -17,10 +18,13 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from fuel.caching import plan_key, route_key
 from fuel.matching import MatchedStation, match_stations
 from fuel.optimizer import FuelPlan, NoFeasiblePlan, PricePoint, plan_fuel, summarize
-from fuel.places import PlaceError, resolve_place, search_places
-from fuel.routing import NoRouteFound, RoutingUnavailable, fetch_route, make_client
+from fuel.places import PlaceError, ResolvedPlace, resolve_place, search_places
+from fuel.routing import (
+    NoRouteFound, Route, RoutingUnavailable, fetch_route, make_client, route_from_cache, route_to_cache,
+)
 from fuel.serializers import RouteRequestSerializer
 from fuel.stations import StationIndex, get_station_index
 
@@ -73,7 +77,6 @@ class RouteView(APIView):
         return self._plan(request.data)
 
     def _plan(self, data) -> Response:
-        request = self.request
         serializer = RouteRequestSerializer(data=data)
         if not serializer.is_valid():
             return _error("Invalid input.", status.HTTP_400_BAD_REQUEST, fields=serializer.errors)
@@ -84,47 +87,72 @@ class RouteView(APIView):
         except PlaceError as exc:
             return _error(str(exc), status.HTTP_400_BAD_REQUEST)
 
-        try:
-            route = fetch_route(
-                routing_client(), settings.OSRM_BASE_URL,
-                (start.lat, start.lon), (finish.lat, finish.lon),
-            )
-        except NoRouteFound as exc:
-            return _error(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY)
-        except RoutingUnavailable as exc:
-            return _error(str(exc), status.HTTP_502_BAD_GATEWAY)
+        a, b = (start.lat, start.lon), (finish.lat, finish.lon)
+        key = plan_key(a, b)
+        body = cache.get(key)
+        cache_status = "plan-hit"
+        if body is None:
+            try:
+                route, cache_status = _route(a, b)
+                body = _plan_body(route, start, finish)
+            except NoRouteFound as exc:
+                return _error(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY)
+            except RoutingUnavailable as exc:
+                return _error(str(exc), status.HTTP_502_BAD_GATEWAY)
+            except NoFeasiblePlan as exc:
+                gap = {"from_mile": round(exc.from_mile, 1), "to_mile": round(exc.to_mile, 1)}
+                return _error(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY, gap=gap)
+            cache.set(key, body)
 
-        index = get_station_index()
-        matches = match_stations(route, index)
-        points = [PricePoint(m.mile, float(index.price[m.index]), m.index) for m in matches]
-        try:
-            plan = summarize(plan_fuel(
-                points, route.distance_miles, settings.VEHICLE_RANGE_MILES, settings.VEHICLE_MPG,
-            ))
-        except NoFeasiblePlan as exc:
-            gap = {"from_mile": round(exc.from_mile, 1), "to_mile": round(exc.to_mile, 1)}
-            return _error(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY, gap=gap)
-
-        return Response({
-            "start": {"query": start.query, "resolved": start.label, "lat": start.lat, "lon": start.lon},
-            "finish": {"query": finish.query, "resolved": finish.label, "lat": finish.lat, "lon": finish.lon},
-            "distance_miles": round(route.distance_miles, 1),
-            "duration_hours": round(route.duration_hours, 2),
-            "vehicle": {
-                "range_miles": settings.VEHICLE_RANGE_MILES,
-                "mpg": settings.VEHICLE_MPG,
-                "starts_with_full_tank": True,
-            },
-            "fuel_stops": _stops_json(plan, index, matches),
-            "total_gallons": round(plan.total_gallons, 2),
-            "total_cost": plan.total_cost,
-            "stations_on_route": len(matches),
-            "map_url": request.build_absolute_uri(
+        # Only these depend on how the places were typed; everything cached depends on coordinates.
+        response = Response({
+            "start": {"query": start.query, **body["start"]},
+            "finish": {"query": finish.query, **body["finish"]},
+            **{k: v for k, v in body.items() if k not in ("start", "finish")},
+            "map_url": self.request.build_absolute_uri(
                 reverse("map") + "?" + urlencode({"start": start.query, "finish": finish.query})
             ),
-            # Google encoded polyline with 6 decimals (as OSRM sends it): decode to [lat, lon].
-            "geometry": {"encoding": "polyline6", "polyline": route.geometry},
         })
+        response["X-Cache"] = cache_status  # plan-hit / route-hit / miss
+        return response
+
+
+def _route(a: tuple[float, float], b: tuple[float, float]) -> tuple[Route, str]:
+    """The route from the cache, else from OSRM (the one external call). Failures aren't cached."""
+    key = route_key(a, b)
+    cached = cache.get(key)
+    if cached is not None:
+        return route_from_cache(cached), "route-hit"
+    route = fetch_route(routing_client(), settings.OSRM_BASE_URL, a, b)
+    cache.set(key, route_to_cache(route))
+    return route, "miss"
+
+
+def _plan_body(route: Route, start: ResolvedPlace, finish: ResolvedPlace) -> dict:
+    """Matching + optimizer -> the cacheable part of the response. Raises NoFeasiblePlan."""
+    index = get_station_index()
+    matches = match_stations(route, index)
+    points = [PricePoint(m.mile, float(index.price[m.index]), m.index) for m in matches]
+    plan = summarize(plan_fuel(
+        points, route.distance_miles, settings.VEHICLE_RANGE_MILES, settings.VEHICLE_MPG,
+    ))
+    return {
+        "start": {"resolved": start.label, "lat": start.lat, "lon": start.lon},
+        "finish": {"resolved": finish.label, "lat": finish.lat, "lon": finish.lon},
+        "distance_miles": round(route.distance_miles, 1),
+        "duration_hours": round(route.duration_hours, 2),
+        "vehicle": {
+            "range_miles": settings.VEHICLE_RANGE_MILES,
+            "mpg": settings.VEHICLE_MPG,
+            "starts_with_full_tank": True,
+        },
+        "fuel_stops": _stops_json(plan, index, matches),
+        "total_gallons": round(plan.total_gallons, 2),
+        "total_cost": plan.total_cost,
+        "stations_on_route": len(matches),
+        # Google encoded polyline with 6 decimals (as OSRM sends it): decode to [lat, lon].
+        "geometry": {"encoding": "polyline6", "polyline": route.geometry},
+    }
 
 
 class PlaceSearchView(APIView):

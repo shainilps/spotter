@@ -154,3 +154,28 @@ def fetch_route(
 def make_client(timeout_seconds: float) -> httpx.Client:
     """A pooled client: reusing it keeps the TLS connection open between requests."""
     return httpx.Client(timeout=timeout_seconds, headers={"User-Agent": "fuel-route-planner/0.1"})
+
+
+def route_to_cache(route: Route) -> dict:
+    """A compact, plain-data copy for the cache: the encoded line instead of the point arrays.
+
+    ~50–150 KB per cross-country route instead of the 200–700 KB raw OSRM response.
+    """
+    return {
+        "distance_miles": route.distance_miles,
+        "duration_hours": route.duration_hours,
+        "geometry": route.geometry,
+        "stretches": [(s.start_mile, s.end_mile, list(s.highways)) for s in route.stretches],
+    }
+
+
+def route_from_cache(data: dict) -> Route:
+    points = np.array(decode_polyline(data["geometry"], precision=6), dtype=float)
+    return Route(
+        distance_miles=data["distance_miles"],
+        duration_hours=data["duration_hours"],
+        lat=points[:, 0],
+        lon=points[:, 1],
+        stretches=[HighwayStretch(a, b, tuple(h)) for a, b, h in data["stretches"]],
+        geometry=data["geometry"],
+    )

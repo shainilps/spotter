@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -167,3 +168,26 @@ ROUTING_TIMEOUT_SECONDS = float(os.environ.get("ROUTING_TIMEOUT_SECONDS", "15"))
 
 VEHICLE_RANGE_MILES = 500
 VEHICLE_MPG = 10
+
+
+# Cache: routes and finished plans (see fuel/caching.py).
+# File-based by default: shared by every server process on the machine (Django's default
+# in-memory cache is per process, so gunicorn workers would miss each other's entries), survives
+# restarts, needs no extra service. Tests get a private in-memory cache instead, so they never
+# read or wipe the real one.
+
+CACHE_SECONDS = 7 * 24 * 3600  # roads and the OSRM data change slowly
+TESTING = len(sys.argv) > 1 and sys.argv[1] == "test"
+
+if TESTING:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+            "LOCATION": os.environ.get("CACHE_DIR", str(BASE_DIR / ".cache")),
+            "TIMEOUT": CACHE_SECONDS,
+            # ~100-300 KB per trip (route + plan): at most a few hundred MB on disk.
+            "OPTIONS": {"MAX_ENTRIES": 1000},
+        }
+    }

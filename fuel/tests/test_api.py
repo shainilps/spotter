@@ -4,6 +4,7 @@ import httpx
 import numpy as np
 from decimal import Decimal
 
+from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -33,6 +34,7 @@ class RouteApiTests(TestCase):
 
     def setUp(self):
         self.api = APIClient()
+        cache.clear()  # each test starts cold; caching itself is tested in test_cache.py
         # The test DB has no stations: use the snapshot of the real ones.
         patcher = mock.patch("fuel.views.get_station_index", return_value=self.stations)
         patcher.start()
