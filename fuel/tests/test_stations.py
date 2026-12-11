@@ -17,7 +17,6 @@ def station(opis_id, lat, lon, **extra):
 
 class HaversineTests(SimpleTestCase):
     def test_known_distance(self):
-        # Chicago -> Dallas is ~800 miles as the crow flies.
         self.assertAlmostEqual(float(haversine_miles(41.88, -87.63, 32.78, -96.80)), 802, delta=5)
 
     def test_one_degree_of_latitude(self):
@@ -26,8 +25,7 @@ class HaversineTests(SimpleTestCase):
 
 class StationIndexTests(SimpleTestCase):
     def test_never_misses_a_station_inside_the_radius(self):
-        # Compare against checking every station, across the US (incl. Alaska, where a degree
-        # of longitude is only ~30 miles) and with points sitting exactly on cell edges.
+        # Includes Alaska (narrow longitude degrees) and points exactly on cell edges.
         rng = random.Random(42)
         points = [(rng.uniform(24, 49), rng.uniform(-125, -67)) for _ in range(3000)]
         points += [(rng.uniform(55, 71), rng.uniform(-165, -141)) for _ in range(500)]

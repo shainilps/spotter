@@ -1,8 +1,5 @@
-"""A snapshot of the real station table, so matching tests run on real data without a DB.
-
-Regenerate after changing the import (cleaning rules, Gazetteer matching):
-
-    uv run python manage.py shell -c "from fuel.tests.station_fixtures import dump; dump()"
+"""Snapshot of the real station table. Regenerate after changing the import:
+uv run python manage.py shell -c "from fuel.tests.station_fixtures import dump; dump()"
 """
 
 import gzip
@@ -21,7 +18,6 @@ def load_index() -> StationIndex:
 
 
 def dump() -> None:
-    """Write the current database's located stations to the fixture file."""
     from fuel.stations import get_station_index
 
     rows = [asdict(s) for s in get_station_index().stations]

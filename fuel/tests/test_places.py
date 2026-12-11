@@ -39,14 +39,14 @@ class ParseTests(SimpleTestCase):
 
     def test_forgiving_input(self):
         for text, expected in [
-            ("Dallas, TX,", ("Dallas", "TX")),  # trailing comma (e.g. copied with a link)
+            ("Dallas, TX,", ("Dallas", "TX")),
             (" Dallas , TX , ", ("Dallas", "TX")),
-            ("Chicago, IL, USA", ("Chicago", "IL")),  # how map apps write it
+            ("Chicago, IL, USA", ("Chicago", "IL")),
             ("Chicago, Illinois, United States", ("Chicago", "IL")),
             ("Chicago IL USA", ("Chicago", "IL")),
-            ("Chicago IL", ("Chicago", "IL")),  # no comma, 2-letter code
+            ("Chicago IL", ("Chicago", "IL")),
             ("New York NY", ("New York", "NY")),
-            ("Columbus, OH", ("Columbus", "OH")),  # "us" inside a name is not a country
+            ("Columbus, OH", ("Columbus", "OH")),
             ("Washington DC", ("Washington", "DC")),
         ]:
             with self.subTest(text=text):
@@ -86,8 +86,8 @@ class ResolvePlaceTests(TestCase):
         ])
         with self.assertNumQueries(1):
             place = resolve_place("41.50,-88.08")
-        self.assertEqual((place.lat, place.lon), (41.50, -88.08))  # the clicked point, not moved
-        # The CDP is closer, but a real city within 10 more miles reads better.
+        self.assertEqual((place.lat, place.lon), (41.50, -88.08))
+        # The CDP is closer.
         self.assertEqual(place.label, "41.5, -88.08 (near Joliet, IL)")
 
     def test_coordinates_far_from_any_place(self):
@@ -133,7 +133,7 @@ class SearchPlacesTests(TestCase):
     def test_state_filter(self):
         self.assertEqual(self.labels("dallas, ga"), ["Dallas city, GA"])
         self.assertEqual(self.labels("dallas tx"), ["Dallas city, TX"])
-        self.assertEqual(len(self.labels("dallas, t")), 2)  # unfinished state is ignored
+        self.assertEqual(len(self.labels("dallas, t")), 2)
 
     def test_one_suggestion_per_record_with_a_typeable_name(self):
         [result] = search_places("boise")

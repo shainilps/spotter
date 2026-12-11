@@ -1,9 +1,3 @@
-"""The 50 US states plus DC: postal code -> name.
-
-Used to keep only US stations in the price CSV and to read "Chicago, Illinois" as well as
-"Chicago, IL" in requests. Territories (PR, GU, ...) are left out on purpose.
-"""
-
 STATE_NAMES = {
     "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California",
     "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "DC": "District of Columbia",
@@ -24,7 +18,6 @@ _BY_NAME = {name.lower(): code for code, name in STATE_NAMES.items()}
 
 
 def state_code(text: str) -> str | None:
-    """'IL', 'il', 'Illinois' -> 'IL'; anything else -> None."""
     s = " ".join(text.split())
     if s.upper() in STATE_NAMES:
         return s.upper()

@@ -1,15 +1,4 @@
-"""Offline city -> coordinates lookup using the US Census Gazetteer files.
-
-Two Census files are used (both free, public domain, in data/gazetteer/):
-
-* Places: incorporated cities/towns/villages plus CDPs (unincorporated
-  communities). Tried first.
-* County subdivisions: townships and similar (e.g. Mahwah township, NJ),
-  which are not "places". Used as the fallback.
-
-Each record gives an "internal point" (a representative lat/lon inside the
-place) and the land area, which later widens the match radius for big cities.
-"""
+"""US Census Gazetteer lookup: places first, then county subdivisions (townships)."""
 
 import csv
 import io
@@ -22,7 +11,6 @@ from pathlib import Path
 PLACE = "place"
 COUNTY_SUBDIVISION = "county_subdivision"
 
-# Type words the Census appends to names: "Houston city", "Jarrell CDP", "Mahwah township".
 _PLACE_SUFFIX = re.compile(
     r"\s+(city and borough|consolidated government|metropolitan government|metro government"
     r"|unified government|urban county|municipality|borough|city|town|village|cdp)$"
@@ -41,11 +29,8 @@ _ABBREVIATIONS = [
 
 
 def name_key(name: str) -> str:
-    """Comparison key: strip accents, lowercase, expand abbreviations, keep letters and digits.
-
-    "Ft. Smith" -> "fortsmith", "Mc Calla" -> "mccalla", "Cañon City" -> "canoncity".
-    """
-    # NFKD splits "ñ" into "n" + a combining tilde; dropping non-ASCII then drops the tilde.
+    """"Ft. Smith" -> "fortsmith", "Cañon City" -> "canoncity"."""
+    # NFKD splits "ñ" into "n" + a combining tilde, which the ASCII encode drops.
     s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
     s = s.lower().replace(".", " ")
     for pattern, replacement in _ABBREVIATIONS:
@@ -54,33 +39,22 @@ def name_key(name: str) -> str:
 
 
 def _place_names(name: str, lsad: str) -> list[str]:
-    """Names a place record should be findable by, best first.
-
-    "Houston city"                                    -> ["houston"]
-    "Carson City" (LSAD 00, no type suffix)           -> ["carson city"]
-    "Town of Pecos city"                              -> ["pecos"]
-    "Boise City city"                                 -> ["boise city", "boise"]
-    "Nashville-Davidson metropolitan government (balance)" -> [..., "nashville"]
-    """
+    """"Boise City city" -> ["boise city", "boise"]; best first."""
     base = re.sub(r"\s*\(balance\)$", "", name.lower().strip())
     if lsad != "00":
         base = _PLACE_SUFFIX.sub("", base)
     base = re.sub(r"^(town|city|village) of\s+", "", base)
     names = [base]
-    first_part = re.split(r"[-/]", base)[0].strip()  # consolidated city-counties
+    first_part = re.split(r"[-/]", base)[0].strip()  # "Nashville-Davidson"
     if first_part != base:
         names.append(first_part)
-    if base.endswith(" city"):  # official name already contains "City"
+    if base.endswith(" city"):
         names.append(base.removesuffix(" city"))
     return names
 
 
 def display_name(census_name: str, key: str) -> str | None:
-    """A typeable name for a Census record that looks up to `key` again, or None.
-
-    "Chicago city" -> "Chicago", "Mahwah township" -> "Mahwah", "Carson City" -> "Carson City".
-    Keeps the original capitalization; tries the same suffix rules the index uses.
-    """
+    """"Chicago city" -> "Chicago", or None if no form looks up to `key` again."""
     base = re.sub(r"\s*\(balance\)$", "", census_name.strip(), flags=re.IGNORECASE)
     base = re.sub(r"^(town|city|village) of\s+", "", base, flags=re.IGNORECASE)
     options = [
@@ -88,7 +62,7 @@ def display_name(census_name: str, key: str) -> str | None:
         re.sub(_COUSUB_SUFFIX.pattern, "", base, flags=re.IGNORECASE),
         base,
     ]
-    first_part = re.split(r"[-/]", options[0])[0].strip()  # consolidated city-counties
+    first_part = re.split(r"[-/]", options[0])[0].strip()
     options.append(first_part)
     for option in options:
         if option and name_key(option) == key:
@@ -101,8 +75,8 @@ class Location:
     lat: float
     lon: float
     area_sqmi: float
-    source: str  # PLACE or COUNTY_SUBDIVISION
-    name: str = ""  # official Census name, e.g. "Chicago city", "Mahwah township"
+    source: str
+    name: str = ""
 
 
 class Gazetteer:
@@ -124,20 +98,11 @@ class Gazetteer:
         return self._places.get(key) or self._cousubs.get(key)
 
     def entries(self) -> dict[tuple[str, str], Location]:
-        """Every (state, name_key) -> Location that `lookup` can return, places winning.
-
-        Saved to the Place table so request-time lookups give exactly the same answers.
-        """
         return self._cousubs | self._places
 
     @staticmethod
     def _index(rows, names_of, source: str) -> dict[tuple[str, str], Location]:
-        """Map (state, name_key) -> Location.
-
-        A record's primary name always wins over another record's alias. When two
-        records share a primary name (e.g. "Salem city" and "Salem CDP"), prefer an
-        active government (FUNCSTAT "A") and then the larger land area.
-        """
+        """Primary names beat aliases; then active governments; then larger area."""
         best: dict[tuple[str, str], tuple[tuple, Location]] = {}
         for row in rows:
             location = Location(
@@ -156,7 +121,6 @@ class Gazetteer:
 
 
 def _read_zipped_table(path: Path) -> list[dict]:
-    """Read the single pipe-delimited .txt table inside a Census Gazetteer zip."""
     with zipfile.ZipFile(path) as archive:
         (member,) = [n for n in archive.namelist() if n.endswith(".txt")]
         with archive.open(member) as raw:

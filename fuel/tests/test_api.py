@@ -22,8 +22,6 @@ def place(state, key, name, lat, lon):
 
 
 class RouteApiTests(TestCase):
-    """End to end through Django's test client; OSRM is replaced by saved responses."""
-
     @classmethod
     def setUpTestData(cls):
         Place.objects.bulk_create([
@@ -34,8 +32,7 @@ class RouteApiTests(TestCase):
 
     def setUp(self):
         self.api = APIClient()
-        cache.clear()  # each test starts cold; caching itself is tested in test_cache.py
-        # The test DB has no stations: use the snapshot of the real ones.
+        cache.clear()
         patcher = mock.patch("fuel.views.get_station_index", return_value=self.stations)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -46,7 +43,6 @@ class RouteApiTests(TestCase):
         cls.stations = station_fixtures.load_index()
 
     def use_osrm(self, name=None, *, handler=None):
-        """Point the view at a mock OSRM; returns the list of requests it received."""
         seen = []
         fixture = osrm_fixtures.load(name) if name else None
 
@@ -75,8 +71,8 @@ class RouteApiTests(TestCase):
         seen = self.use_osrm("chicago_dallas")
         data = self.api.post(URL, {"start": "Chicago, IL", "finish": "Dallas, TX"}, format="json").json()
 
-        self.assertEqual(len(seen), 1)  # one routing call per request
-        self.assertIn("-87.684939,41.837045", str(seen[0].url))  # lon,lat order
+        self.assertEqual(len(seen), 1)
+        self.assertIn("-87.684939,41.837045", str(seen[0].url))  # lon,lat
         self.assertEqual(data["start"]["resolved"], "Chicago city, IL")
         self.assertEqual(data["finish"]["query"], "Dallas, TX")
         self.assertAlmostEqual(data["distance_miles"], 961.5, delta=0.1)
@@ -88,9 +84,7 @@ class RouteApiTests(TestCase):
         self.assertEqual(set(stops[0]), {"mile", "name", "address", "city", "state", "lat", "lon",
                                          "price_per_gallon", "gallons", "cost", "fuel_on_arrival_gallons"})
         self.assertEqual([s["mile"] for s in stops], sorted(s["mile"] for s in stops))
-        # Starts full, arrives empty: buys the fuel for the miles beyond the first tank.
         self.assertAlmostEqual(data["total_gallons"], (961.5 - 500) / 10, delta=0.05)
-        # The total is the sum of the per-stop costs (money as exact cents).
         self.assertEqual(Decimal(str(data["total_cost"])),
                          sum((Decimal(str(s["cost"])) for s in stops), Decimal("0")))
 
@@ -102,15 +96,46 @@ class RouteApiTests(TestCase):
         self.assertEqual(data["geometry"]["encoding"], "polyline6")
         line = np.array(decode_polyline(data["geometry"]["polyline"], 6))
         self.assertEqual(len(line), 9752)
-        self.assertAlmostEqual(line[0][0], 41.84, delta=0.05)  # starts in Chicago
+        self.assertAlmostEqual(line[0][0], 41.84, delta=0.05)
 
-        # Stops are drawn on the route line, not at their (possibly off-route) town centre.
         for stop in data["fuel_stops"]:
             nearest = haversine_miles(stop["lat"], stop["lon"], line[:, 0], line[:, 1]).min()
             self.assertLess(nearest, 0.5, stop["name"])
 
+    def test_stop_penalty(self):
+        self.use_osrm("chicago_dallas")
+        cheapest = self.api.get(URL, {"start": "Chicago, IL", "finish": "Dallas, TX"}).json()
+        self.assertEqual((cheapest["stop_penalty"], cheapest["stop_count"]), (0, len(cheapest["fuel_stops"])))
+        self.assertNotIn("penalty_effect", cheapest)
+
+        data = self.api.post(URL, {"start": "Chicago, IL", "finish": "Dallas, TX", "stop_penalty": 20},
+                             format="json").json()
+        self.assertEqual(data["stop_penalty"], 20.0)
+        self.assertLess(data["stop_count"], cheapest["stop_count"])
+        self.assertGreaterEqual(data["total_cost"], cheapest["total_cost"])
+        effect = data["penalty_effect"]
+        self.assertEqual(effect["cheapest_plan_stops"], cheapest["stop_count"])
+        self.assertEqual(effect["stops_saved"], cheapest["stop_count"] - data["stop_count"])
+        self.assertAlmostEqual(effect["extra_fuel_cost"], data["total_cost"] - cheapest["total_cost"], places=2)
+        self.assertIn("stop_penalty=20", data["map_url"])
+
+    def test_penalty_that_cannot_do_more_says_so(self):
+        self.use_osrm("chicago_dallas")
+        data = self.api.get(URL, {"start": "Chicago, IL", "finish": "Dallas, TX", "stop_penalty": "1000"}).json()
+        effect = data["penalty_effect"]
+        self.assertEqual(data["stop_count"], effect["fewest_possible_stops"])
+        self.assertIn("already the fewest stops possible", effect["note"])
+
+    def test_bad_stop_penalty_is_400(self):
+        seen = self.use_osrm("chicago_dallas")
+        for value in ("-1", "abc", "1000.01"):
+            with self.subTest(value=value):
+                response = self.api.get(URL, {"start": "Chicago, IL", "finish": "Dallas, TX", "stop_penalty": value})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("stop_penalty", response.json()["fields"])
+        self.assertEqual(seen, [])
+
     def test_short_trip_costs_nothing(self):
-        # A real 961-mile route, but pretend the tank holds 1,000 miles: no stops needed.
         self.use_osrm("chicago_dallas")
         with self.settings(VEHICLE_RANGE_MILES=1000):
             data = self.api.get(URL, {"start": "Chicago, IL", "finish": "Dallas, TX"}).json()
@@ -135,7 +160,7 @@ class RouteApiTests(TestCase):
         response = self.api.post(URL, {"start": "Chicago, IL"}, format="json")
         self.assertEqual(response.status_code, 400)
         self.assertIn("finish", response.json()["fields"])
-        self.assertEqual(seen, [])  # bad input never reaches OSRM
+        self.assertEqual(seen, [])
 
     def test_unknown_place_is_400(self):
         seen = self.use_osrm("chicago_dallas")

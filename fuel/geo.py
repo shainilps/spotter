@@ -1,15 +1,13 @@
-"""Distance helpers on a spherical Earth (plenty accurate for fuel planning)."""
-
 import math
 
 import numpy as np
 
 EARTH_RADIUS_MILES = 3958.8
-MILES_PER_DEG_LAT = EARTH_RADIUS_MILES * math.pi / 180  # ~69.1 everywhere
+MILES_PER_DEG_LAT = EARTH_RADIUS_MILES * math.pi / 180
 
 
 def haversine_miles(lat1, lon1, lat2, lon2):
-    """Great-circle distance in miles. Works on floats or numpy arrays (broadcasts)."""
+    """Works on floats or numpy arrays."""
     lat1, lon1, lat2, lon2 = map(np.radians, (lat1, lon1, lat2, lon2))
     a = (
         np.sin((lat2 - lat1) / 2) ** 2

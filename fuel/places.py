@@ -1,13 +1,4 @@
-"""Turn a request's start/finish text into coordinates, offline.
-
-Accepted forms:
-    "Chicago, IL"          city, state code
-    "Chicago, Illinois"    city, state name
-    "41.88,-87.63"         latitude,longitude (anything else in the US)
-
-City names come from the Place table (US Census Gazetteer, built by `import_data`),
-so resolving a place is one indexed query, not a call to an online geocoder.
-"""
+"""start/finish text -> coordinates, offline: "City, ST", "City, State" or "lat,lon"."""
 
 import re
 from dataclasses import dataclass
@@ -15,8 +6,7 @@ from dataclasses import dataclass
 from fuel.gazetteer import display_name, name_key
 from fuel.states import state_code
 
-# Box around the 50 states (Hawaii's south tip to Alaska's north coast and the Aleutians).
-# Rejects swapped "lon,lat" input and points elsewhere in the world.
+# The 50 states incl. Hawaii and the Aleutians; also catches swapped lon,lat.
 US_LAT = (18.0, 72.0)
 US_LON = (-180.0, -66.0)
 
@@ -24,25 +14,23 @@ _COORDS = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
 
 FORMAT_HINT = 'Use "City, ST" (e.g. "Chicago, IL") or "lat,lon" (e.g. "41.88,-87.63").'
 
-# A trailing country, as map apps write it: "Chicago, IL, USA". Needs a comma or space before it,
-# so a city ending in "us" ("Columbus") is left alone.
+# Needs a separator before it so "Columbus" keeps its "us".
 _COUNTRY = re.compile(r"[,\s]\s*(?:usa|us|u\.s\.a\.?|u\.s\.?|united states(?: of america)?)$", re.IGNORECASE)
 
 
 class PlaceError(ValueError):
-    """The text is not a place we can locate. The message is safe to show the user."""
+    """Messages are safe to show the user."""
 
 
 @dataclass(frozen=True)
 class ResolvedPlace:
-    query: str  # what the user sent
-    label: str  # what we understood, e.g. "Chicago city, IL" or "41.88, -87.63"
+    query: str
+    label: str
     lat: float
     lon: float
 
 
 def parse_coordinates(text: str) -> tuple[float, float] | None:
-    """(lat, lon) if the text is "lat,lon", else None. PlaceError if it is outside the US."""
     match = _COORDS.match(text)
     if match is None:
         return None
@@ -53,12 +41,7 @@ def parse_coordinates(text: str) -> tuple[float, float] | None:
 
 
 def parse_city_state(text: str) -> tuple[str, str]:
-    """City and state code from what people type.
-
-    "Chicago, Illinois" -> ("Chicago", "IL"). The last comma separates the state. Also accepted:
-    trailing commas ("Dallas, TX,"), a trailing country ("Chicago, IL, USA") and no comma when
-    the last word is a state code ("Chicago IL", "New York NY").
-    """
+    """Also accepts trailing commas, a trailing "USA" and "Chicago IL" (2-letter code only)."""
     s = " ".join(text.split()).strip(" ,")
     s = _COUNTRY.sub("", s).strip(" ,")
     if not s:
@@ -67,7 +50,7 @@ def parse_city_state(text: str) -> tuple[str, str]:
     city, comma, state = s.rpartition(",")
     if not comma:
         city, _, state = s.rpartition(" ")
-        if len(state) != 2 or state_code(state) is None:  # no comma: only a 2-letter code
+        if len(state) != 2 or state_code(state) is None:
             if state_code(s):
                 raise PlaceError(f'Add the city before the state, e.g. "Chicago, IL". {FORMAT_HINT}')
             raise PlaceError(f'Add the state to "{s}", e.g. "{s}, IL". {FORMAT_HINT}')
@@ -81,7 +64,6 @@ def parse_city_state(text: str) -> tuple[str, str]:
 
 
 def resolve_place(text: str) -> ResolvedPlace:
-    """Coordinates for the text, or PlaceError with a message for the user."""
     if coords := parse_coordinates(text):
         lat, lon = coords
         near = nearest_place(lat, lon)
@@ -89,7 +71,7 @@ def resolve_place(text: str) -> ResolvedPlace:
         return ResolvedPlace(query=text, label=label, lat=lat, lon=lon)
 
     city, code = parse_city_state(text)
-    from fuel.models import Place  # local import: the parsers above work without Django
+    from fuel.models import Place
 
     place = Place.objects.filter(state=code, name_key=name_key(city)).first()
     if place is None:
@@ -101,7 +83,6 @@ SEARCH_LIMIT = 8
 
 
 def _split_state(text: str) -> tuple[str, str | None]:
-    """ "dallas, tx" / "dallas tx" -> ("dallas", "TX"); an unfinished state is ignored."""
     s = _COUNTRY.sub("", " ".join(text.split()).strip(" ,")).strip(" ,")
     city, comma, rest = s.rpartition(",")
     if comma:
@@ -112,8 +93,7 @@ def _split_state(text: str) -> tuple[str, str | None]:
     return s, None
 
 
-# Ranking tiers by the Census type word at the end of the name. The Gazetteer has no population,
-# and land area alone puts huge rural areas ("Chicken CDP", Alaska) above real cities.
+# The Gazetteer has no population, and area alone ranks "Chicken CDP, AK" above real cities.
 _CITY_WORDS = (" city", " town", " village", " borough", " municipality", " city and borough")
 _TOWNSHIP_WORDS = (" township", " charter township", " plantation")
 
@@ -128,19 +108,15 @@ def _tier():
         return q
 
     return Case(
-        When(ends_with_any(_CITY_WORDS), then=Value(0)),  # incorporated cities/towns/villages
-        When(ends_with_any(_TOWNSHIP_WORDS), then=Value(1)),  # townships (common in the Midwest/NE)
-        default=Value(2),  # CDPs, CCDs, precincts: statistical areas
+        When(ends_with_any(_CITY_WORDS), then=Value(0)),
+        When(ends_with_any(_TOWNSHIP_WORDS), then=Value(1)),
+        default=Value(2),
         output_field=IntegerField(),
     )
 
 
 def search_places(text: str, limit: int = SEARCH_LIMIT) -> list[dict]:
-    """Suggestions while typing: names starting with the text. Exact name first, then cities
-    before townships before statistical areas (CDP/CCD), then larger first.
-
-    Each result's `query` resolves back to the same place with `resolve_place`.
-    """
+    """Every result's `query` resolves back to the same place."""
     from django.db.models import Case, IntegerField, Value, When
 
     from fuel.models import Place
@@ -157,8 +133,7 @@ def search_places(text: str, limit: int = SEARCH_LIMIT) -> list[dict]:
             .order_by("exact", "tier", "-area_sqmi")
             .values_list("state", "name_key", "name", "lat", "lon")[: limit * 3])
 
-    # One suggestion per Census record (a record is stored under several names, e.g. "Boise City
-    # city" as both "boisecity" and "boise"); use a name that types back to it when there is one.
+    # A record is stored under several names ("boisecity", "boise"): suggest it once.
     results: dict[tuple, dict] = {}
     for st, row_key, name, lat, lon in rows:
         record = (st, name, lat, lon)
@@ -174,17 +149,12 @@ def search_places(text: str, limit: int = SEARCH_LIMIT) -> list[dict]:
     return [{k: v for k, v in r.items() if k != "_typed"} for r in results.values()]
 
 
-NEAR_BOX_DEG = 0.5  # search box around a point (~35 mi north-south)
-CITY_PREFERENCE_MILES = 10  # a real city this much farther still beats a closer CDP/township
+NEAR_BOX_DEG = 0.5
+CITY_PREFERENCE_MILES = 10
 
 
 def nearest_place(lat: float, lon: float) -> str | None:
-    """A readable name for a clicked point, e.g. "Joliet, IL". None if nothing within ~35 mi.
-
-    Prefers an incorporated city/town over a statistical area (CDP, CCD) unless the city is
-    more than CITY_PREFERENCE_MILES farther away. One query on a lat/lon box, no index needed
-    (~5 ms on 47k rows).
-    """
+    """Prefers a real city unless it is CITY_PREFERENCE_MILES farther than a CDP/township."""
     from fuel.geo import haversine_miles
     from fuel.models import Place
 

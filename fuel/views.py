@@ -1,9 +1,3 @@
-"""HTTP layer: validate input, resolve places, make the one routing call, build the response.
-
-The planning logic lives in plain modules (`places`, `routing`, `matching`, `optimizer`);
-this file only translates between HTTP and those modules.
-"""
-
 import functools
 from urllib.parse import urlencode
 
@@ -20,7 +14,7 @@ from rest_framework.views import APIView
 
 from fuel.caching import plan_key, route_key
 from fuel.matching import MatchedStation, match_stations
-from fuel.optimizer import FuelPlan, NoFeasiblePlan, PricePoint, plan_fuel, summarize
+from fuel.optimizer import FuelPlan, NoFeasiblePlan, PricePoint, min_stops, plan_fuel, summarize
 from fuel.places import PlaceError, ResolvedPlace, resolve_place, search_places
 from fuel.routing import (
     NoRouteFound, Route, RoutingUnavailable, fetch_route, make_client, route_from_cache, route_to_cache,
@@ -31,7 +25,7 @@ from fuel.stations import StationIndex, get_station_index
 
 @functools.cache
 def routing_client() -> httpx.Client:
-    """One HTTP client per process, so the TLS connection to OSRM is reused."""
+    """One per process so the TLS connection to OSRM is reused."""
     return make_client(settings.ROUTING_TIMEOUT_SECONDS)
 
 
@@ -51,8 +45,7 @@ def _stops_json(plan: FuelPlan, index: StationIndex, matches: list[MatchedStatio
             "address": s.address,
             "city": s.city,
             "state": s.state,
-            # The point on the route at this mile. The CSV has no coordinates; the town centre
-            # (what we geocoded) can be miles off the highway, so the route point is closer.
+            # Route point at this mile: the geocoded town centre can be miles off the highway.
             "lat": round(on_route.lat, 6),
             "lon": round(on_route.lon, 6),
             "price_per_gallon": round(purchase.price, 3),
@@ -64,12 +57,6 @@ def _stops_json(plan: FuelPlan, index: StationIndex, matches: list[MatchedStatio
 
 
 class RouteView(APIView):
-    """`/api/route/`: GET with query params, or POST with a JSON body. Same result.
-
-    GET  /api/route/?start=Chicago, IL&finish=Dallas, TX
-    POST /api/route/  {"start": "Chicago, IL", "finish": "Dallas, TX"}
-    """
-
     def get(self, request: Request) -> Response:
         return self._plan(request.query_params)
 
@@ -88,13 +75,14 @@ class RouteView(APIView):
             return _error(str(exc), status.HTTP_400_BAD_REQUEST)
 
         a, b = (start.lat, start.lon), (finish.lat, finish.lon)
-        key = plan_key(a, b)
+        penalty = float(serializer.validated_data["stop_penalty"])
+        key = plan_key(a, b, penalty)
         body = cache.get(key)
         cache_status = "plan-hit"
         if body is None:
             try:
                 route, cache_status = _route(a, b)
-                body = _plan_body(route, start, finish)
+                body = _plan_body(route, start, finish, penalty)
             except NoRouteFound as exc:
                 return _error(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY)
             except RoutingUnavailable as exc:
@@ -104,21 +92,23 @@ class RouteView(APIView):
                 return _error(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY, gap=gap)
             cache.set(key, body)
 
-        # Only these depend on how the places were typed; everything cached depends on coordinates.
+        # query and map_url depend on the typed text; the cached body only on coordinates.
         response = Response({
             "start": {"query": start.query, **body["start"]},
             "finish": {"query": finish.query, **body["finish"]},
             **{k: v for k, v in body.items() if k not in ("start", "finish")},
             "map_url": self.request.build_absolute_uri(
-                reverse("map") + "?" + urlencode({"start": start.query, "finish": finish.query})
+                reverse("map") + "?" + urlencode({
+                    "start": start.query, "finish": finish.query,
+                    **({"stop_penalty": f"{penalty:g}"} if penalty else {}),
+                })
             ),
         })
-        response["X-Cache"] = cache_status  # plan-hit / route-hit / miss
+        response["X-Cache"] = cache_status
         return response
 
 
 def _route(a: tuple[float, float], b: tuple[float, float]) -> tuple[Route, str]:
-    """The route from the cache, else from OSRM (the one external call). Failures aren't cached."""
     key = route_key(a, b)
     cached = cache.get(key)
     if cached is not None:
@@ -128,15 +118,13 @@ def _route(a: tuple[float, float], b: tuple[float, float]) -> tuple[Route, str]:
     return route, "miss"
 
 
-def _plan_body(route: Route, start: ResolvedPlace, finish: ResolvedPlace) -> dict:
-    """Matching + optimizer -> the cacheable part of the response. Raises NoFeasiblePlan."""
+def _plan_body(route: Route, start: ResolvedPlace, finish: ResolvedPlace, penalty: float) -> dict:
     index = get_station_index()
     matches = match_stations(route, index)
     points = [PricePoint(m.mile, float(index.price[m.index]), m.index) for m in matches]
-    plan = summarize(plan_fuel(
-        points, route.distance_miles, settings.VEHICLE_RANGE_MILES, settings.VEHICLE_MPG,
-    ))
-    return {
+    range_miles, mpg = settings.VEHICLE_RANGE_MILES, settings.VEHICLE_MPG
+    plan = summarize(plan_fuel(points, route.distance_miles, range_miles, mpg, stop_penalty=penalty))
+    body = {
         "start": {"resolved": start.label, "lat": start.lat, "lon": start.lon},
         "finish": {"resolved": finish.label, "lat": finish.lat, "lon": finish.lon},
         "distance_miles": round(route.distance_miles, 1),
@@ -148,28 +136,44 @@ def _plan_body(route: Route, start: ResolvedPlace, finish: ResolvedPlace) -> dic
         },
         "fuel_stops": _stops_json(plan, index, matches),
         "total_gallons": round(plan.total_gallons, 2),
-        "total_cost": plan.total_cost,
+        "total_cost": plan.total_cost,  # fuel only; the penalty isn't money paid
+        "stop_count": len(plan.purchases),
+        "stop_penalty": penalty,
         "stations_on_route": len(matches),
-        # Google encoded polyline with 6 decimals (as OSRM sends it): decode to [lat, lon].
         "geometry": {"encoding": "polyline6", "polyline": route.geometry},
     }
+    if penalty:
+        body["penalty_effect"] = _penalty_effect(plan, points, route.distance_miles, range_miles, mpg)
+    return body
+
+
+def _penalty_effect(plan: FuelPlan, points, distance: float, range_miles: float, mpg: float) -> dict:
+    cheapest = summarize(plan_fuel(points, distance, range_miles, mpg))
+    fewest = min_stops(points, distance, range_miles)
+    effect = {
+        "cheapest_plan_stops": len(cheapest.purchases),
+        "cheapest_plan_cost": cheapest.total_cost,
+        "stops_saved": len(cheapest.purchases) - len(plan.purchases),
+        "extra_fuel_cost": plan.total_cost - cheapest.total_cost,
+        "fewest_possible_stops": fewest,
+    }
+    if len(plan.purchases) == fewest:
+        effect["note"] = (f"This is already the fewest stops possible for this trip ({fewest}); "
+                          "a higher stop penalty won't reduce them further.")
+    return effect
 
 
 class PlaceSearchView(APIView):
-    """`/api/places/?q=chic`: suggestions for the start/finish boxes (offline, Place table)."""
-
     def get(self, request: Request) -> Response:
         return Response({"results": search_places(request.query_params.get("q", "")[:100])})
 
 
 def map_page(request: HttpRequest) -> HttpResponse:
-    """`/map/?start=...&finish=...`: an HTML page that calls `/api/route/` and draws the result.
-
-    No planning happens here; the page is just another client of the JSON API.
-    """
+    """No planning here: the page itself calls /api/route/."""
     return render(request, "fuel/map.html", {
         "start": request.GET.get("start", ""),
         "finish": request.GET.get("finish", ""),
+        "stop_penalty": request.GET.get("stop_penalty", ""),
         "api_url": reverse("route"),
         "places_url": reverse("places"),
     })

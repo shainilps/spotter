@@ -69,6 +69,15 @@ wheels = [
 ]
 
 [[package]]
+name = "djangorestframework-types"
+version = "0.9.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d6/5d/1a21a5fd10ad9980dcb934b8221934dee2b6b97af5edc58cb169558c0831/djangorestframework_types-0.9.0.tar.gz", hash = "sha256:aa6b27fbdab5ff4ab1dfa5376f3b6ec45713ce48dbcdd4226bf3e1410f0deaca", size = 32521, upload-time = "2024-10-10T00:42:04.01Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a4/5f/d908ce938356b209d4d27a7fb159ab9100b8814396a69c0204bb66e38703/djangorestframework_types-0.9.0-py3-none-any.whl", hash = "sha256:5e4258fe43774d0a3d018780170bd702bf615407fe244453ea5ec6e6676b98c4", size = 54947, upload-time = "2024-10-10T00:42:02.311Z" },
+]
+
+[[package]]
 name = "gunicorn"
 version = "27.0.1"
 source = { registry = "https://pypi.org/simple" }
@@ -189,6 +198,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "django-types" },
+    { name = "djangorestframework-types" },
 ]
 
 [package.metadata]
@@ -201,7 +211,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "django-types", specifier = ">=0.25.0" }]
+dev = [
+    { name = "django-types", specifier = ">=0.25.0" },
+    { name = "djangorestframework-types", specifier = ">=0.9.0" },
+]
 
 [[package]]
 name = "sqlparse"

@@ -72,6 +72,9 @@
                role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="finish-list">
         <ul id="finish-list" class="suggest" role="listbox" hidden></ul>
       </div>
+      <label for="stop-penalty">Cost per stop ($): 0 = cheapest fuel, higher = fewer stops</label>
+      <input id="stop-penalty" name="stop_penalty" type="number" min="0" max="1000" step="1"
+             value="{{ stop_penalty }}" placeholder="0">
       <div class="row">
         <button type="submit">Plan route</button>
         <button type="button" class="secondary" id="swap" title="Swap start and finish">⇅</button>
@@ -88,6 +91,7 @@
         <div class="tile"><b id="stop-count"></b><span>fuel stops</span></div>
       </div>
       <p class="ends" id="ends"></p>
+      <p class="ends" id="penalty-effect" hidden></p>
       <ol class="stops" id="stops"></ol>
     </div>
     <p class="hint">500-mile range, 10 mpg, starts with a full tank. Prices from the provided fuel list.</p>
@@ -105,9 +109,6 @@
 const API_URL = JSON.parse(document.getElementById("api-url").textContent);
 const PLACES_URL = JSON.parse(document.getElementById("places-url").textContent);
 
-// ---------- helpers ----------
-
-// Google encoded polyline -> [[lat, lon], ...]. OSRM's "polyline6" uses 6 decimals.
 function decodePolyline(encoded, precision) {
   const factor = Math.pow(10, precision), points = [];
   let index = 0, lat = 0, lon = 0;
@@ -129,7 +130,7 @@ function decodePolyline(encoded, precision) {
   return points;
 }
 
-// Build DOM nodes with textContent only: names come from data and are never treated as HTML.
+// textContent only: station names are data, never HTML.
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -145,22 +146,19 @@ function pinIcon(label, extraClass) {
   return L.divIcon({ html: div, className: "", iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -12] });
 }
 
-// ---------- map ----------
-
 const map = L.map("map").setView([39.5, -98.35], 4);  // the lower 48
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 18,
-  // OSM's tile policy requires a Referer. Django sends "Referrer-Policy: same-origin", which
-  // strips it from cross-site requests, so tiles get blocked. Send just the origin for tiles.
+  // OSM requires a Referer; Django's "Referrer-Policy: same-origin" strips it cross-site.
   referrerPolicy: "strict-origin-when-cross-origin",
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
 }).addTo(map);
 
 const tripLayer = L.layerGroup().addTo(map);   // route line + stop markers, replaced on each plan
 const inputs = { start: document.getElementById("start"), finish: document.getElementById("finish") };
+const penaltyInput = document.getElementById("stop-penalty");
 const endMarkers = { start: null, finish: null };
 
-// Draggable S / F markers. Dragging one turns that end into the exact "lat,lon" and re-plans.
 function setEndMarker(which, latlng, popupText) {
   if (!endMarkers[which]) {
     endMarkers[which] = L.marker(latlng, {
@@ -180,8 +178,6 @@ function removeEndMarker(which) {
   if (endMarkers[which]) { map.removeLayer(endMarkers[which]); endMarkers[which] = null; }
 }
 
-// Click to set points: the first click sets the start, the second the finish (then plans);
-// a third click starts a new trip from that point.
 const clickHint = document.getElementById("click-hint");
 function nextClickTarget() {
   if (!inputs.start.value.trim()) return "start";
@@ -212,8 +208,6 @@ map.on("click", (e) => {
   }
   updateClickHint();
 });
-
-// ---------- search suggestions ----------
 
 function attachSuggestions(input) {
   const list = document.getElementById(input.id + "-list");
@@ -274,8 +268,6 @@ function attachSuggestions(input) {
 attachSuggestions(inputs.start);
 attachSuggestions(inputs.finish);
 
-// ---------- planning ----------
-
 const statusBox = document.getElementById("status");
 function showStatus(message, isError) {
   statusBox.textContent = message;
@@ -322,18 +314,34 @@ function draw(data) {
   document.getElementById("distance").textContent = data.distance_miles + " mi";
   document.getElementById("stop-count").textContent = data.fuel_stops.length;
   document.getElementById("ends").textContent = data.start.resolved + "  →  " + data.finish.resolved;
+  const effectBox = document.getElementById("penalty-effect");
+  const effect = data.penalty_effect;
+  effectBox.hidden = !effect;
+  if (effect) {
+    effectBox.textContent = (effect.stops_saved > 0
+        ? "$" + data.stop_penalty + "/stop saves " + effect.stops_saved + " stop(s) for " + money(effect.extra_fuel_cost)
+          + " more fuel than the cheapest plan (" + effect.cheapest_plan_stops + " stops, " + money(effect.cheapest_plan_cost) + ")."
+        : "Same plan as the cheapest one.")
+      + (effect.note ? " " + effect.note : "");
+  }
   document.getElementById("summary").hidden = false;
   statusBox.hidden = true;
   map.fitBounds(route.getBounds(), { padding: [30, 30] });
 }
 
+function tripParams(start, finish, penalty) {
+  const params = { start, finish };
+  if (Number(penalty) > 0) params.stop_penalty = String(Number(penalty));
+  return new URLSearchParams(params);
+}
+
 let planController = null;
-async function plan(start, finish) {
+async function plan(start, finish, penalty) {
   if (planController) planController.abort();   // a newer trip replaces one still loading
   planController = new AbortController();
   showStatus("Planning route…");
   try {
-    const response = await fetch(API_URL + "?" + new URLSearchParams({ start, finish }),
+    const response = await fetch(API_URL + "?" + tripParams(start, finish, penalty),
                                  { headers: { Accept: "application/json" }, signal: planController.signal });
     const data = await response.json();
     if (!response.ok) {
@@ -348,14 +356,17 @@ async function plan(start, finish) {
   }
 }
 
-// Plan from the inputs and put the trip in the URL, so the page can be shared or bookmarked.
 function submitTrip() {
   const start = inputs.start.value.trim(), finish = inputs.finish.value.trim();
   if (!start || !finish) { showStatus("Set both a start and a finish.", true); return; }
-  const query = new URLSearchParams({ start, finish });
+  const query = tripParams(start, finish, penaltyInput.value);
   if (window.location.search !== "?" + query) history.pushState(null, "", "?" + query);
-  plan(start, finish);
+  plan(start, finish, penaltyInput.value);
 }
+
+penaltyInput.addEventListener("change", () => {
+  if (inputs.start.value.trim() && inputs.finish.value.trim()) submitTrip();
+});
 
 document.getElementById("trip").addEventListener("submit", (e) => { e.preventDefault(); submitTrip(); });
 
@@ -384,12 +395,12 @@ document.getElementById("clear").addEventListener("click", () => {
   updateClickHint();
 });
 
-// Back / forward buttons re-plan the trip in the URL.
 function planFromUrl() {
   const params = new URLSearchParams(window.location.search);
   inputs.start.value = params.get("start") || "";
   inputs.finish.value = params.get("finish") || "";
-  if (inputs.start.value && inputs.finish.value) plan(inputs.start.value, inputs.finish.value);
+  penaltyInput.value = params.get("stop_penalty") || "";
+  if (inputs.start.value && inputs.finish.value) plan(inputs.start.value, inputs.finish.value, penaltyInput.value);
   else clearTrip();
   updateClickHint();
 }

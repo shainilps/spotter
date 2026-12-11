@@ -11,7 +11,6 @@ CHICAGO, DALLAS = (41.84, -87.68), (32.79, -96.77)
 
 class DecodePolylineTests(SimpleTestCase):
     def test_google_reference_example(self):
-        # The example from Google's polyline format documentation (precision 5).
         self.assertEqual(
             decode_polyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@", precision=5),
             [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)],
@@ -31,7 +30,6 @@ class RouteUrlTests(SimpleTestCase):
 
 class ParseOsrmRouteTests(SimpleTestCase):
     def test_real_routes(self):
-        # (fixture, expected miles, highways that must appear on the route)
         for name, miles, expected in [
             ("chicago_dallas", 961, {"I57", "I55", "I40", "I30"}),
             ("nyc_la", 2810, {"I80", "I70", "I15"}),
@@ -85,7 +83,7 @@ class FetchRouteTests(SimpleTestCase):
 
         route = self.fetch(osrm_fixtures.mock_client(handler=handler))
         self.assertAlmostEqual(route.distance_miles, 961, delta=1)
-        self.assertEqual(len(seen), 1)  # exactly one external call
+        self.assertEqual(len(seen), 1)
         params = dict(seen[0].url.params)
         self.assertEqual(params, {"overview": "full", "geometries": "polyline6", "steps": "true"})
 

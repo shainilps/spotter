@@ -104,13 +104,11 @@ class CachedApiTests(TestCase):
         other = self.get({"start": "chicago, illinois", "finish": "Dallas, Texas, USA"})
         self.assertEqual(other["X-Cache"], "plan-hit")
         self.assertEqual(len(self.osrm_calls), 1)
-        # The parts that depend on the text are still the caller's own.
         self.assertEqual(other.json()["start"]["query"], "chicago, illinois")
         self.assertIn("start=chicago%2C+illinois", other.json()["map_url"])
 
     def test_opening_the_map_costs_no_routing_call(self):
         data = self.get().json()
-        # The map page makes exactly this request (same start/finish text).
         map_query = data["map_url"].split("?", 1)[1]
         again = self.api.get(URL + "?" + map_query)
         self.assertEqual(again["X-Cache"], "plan-hit")
@@ -122,7 +120,7 @@ class CachedApiTests(TestCase):
         again = self.get()
         self.assertEqual(again["X-Cache"], "route-hit")
         self.assertEqual(len(self.osrm_calls), 1)
-        self.assertEqual(again.json()["total_cost"], first["total_cost"])  # same data here
+        self.assertEqual(again.json()["total_cost"], first["total_cost"])
 
     def test_different_vehicle_recomputes_from_the_cached_route(self):
         normal = self.get().json()
@@ -131,6 +129,14 @@ class CachedApiTests(TestCase):
         self.assertEqual(smaller["X-Cache"], "route-hit")
         self.assertEqual(len(self.osrm_calls), 1)
         self.assertGreater(smaller.json()["total_gallons"], normal["total_gallons"])
+
+    def test_each_penalty_has_its_own_plan_but_shares_the_route(self):
+        self.get()
+        penalized = self.get({**CHICAGO_DALLAS, "stop_penalty": "20"})
+        self.assertEqual(penalized["X-Cache"], "route-hit")
+        self.assertEqual(self.get({**CHICAGO_DALLAS, "stop_penalty": "20.00"})["X-Cache"], "plan-hit")
+        self.assertEqual(self.get()["X-Cache"], "plan-hit")
+        self.assertEqual(len(self.osrm_calls), 1)
 
     def test_failures_are_not_cached(self):
         self.osrm_down = True

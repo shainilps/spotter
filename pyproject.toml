@@ -18,4 +18,5 @@ venv = ".venv"
 [dependency-groups]
 dev = [
     "django-types>=0.25.0",
+    "djangorestframework-types>=0.9.0",
 ]

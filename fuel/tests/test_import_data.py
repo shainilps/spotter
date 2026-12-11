@@ -38,7 +38,7 @@ class ImportDataCommandTests(TestCase):
                 "NJ|Mahwah township|A|25.6|41.1|-74.1",
                 "PR|Adjuntas barrio|A|1.0|18.2|-66.7",  # territory: not saved
             ])
-            for _ in range(2):  # re-running replaces the tables, never duplicates rows
+            for _ in range(2):  # re-runnable
                 call_command("import_data", csv=folder / "prices.csv",
                              places=places, cousubs=cousubs, stdout=StringIO())
 

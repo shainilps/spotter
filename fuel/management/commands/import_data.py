@@ -1,17 +1,4 @@
-"""Build the Place and FuelStation tables from the files in data/.
-
-    uv run python manage.py import_data
-
-Places: every US place/township name in the Census Gazetteer with its coordinates,
-used at request time to turn "Chicago, IL" into a point (no online geocoder).
-
-Stations: read the OPIS price CSV -> keep US rows -> merge duplicate station IDs
-(lowest price wins) -> parse highways from the address -> look up coordinates with
-the same Gazetteer index.
-
-Both tables are replaced in one transaction. Runs fully offline in a few seconds, so
-it is safe to re-run any time (restart the server afterwards: see fuel/stations.py).
-"""
+"""Build the Place and FuelStation tables from data/ (offline, ~4 s, safe to re-run)."""
 
 import csv
 from collections import Counter
@@ -82,15 +69,14 @@ class Command(BaseCommand):
             Place(state=state, name_key=key, name=loc.name, lat=loc.lat, lon=loc.lon,
                   area_sqmi=loc.area_sqmi, source=loc.source)
             for (state, key), loc in gazetteer.entries().items()
-            if state in US_STATES  # the Gazetteer also covers Puerto Rico
+            if state in US_STATES
         ]
 
-        with transaction.atomic():  # all or nothing: never leave a half-imported table
+        with transaction.atomic():
             Place.objects.all().delete()
             Place.objects.bulk_create(places, batch_size=2000)
             FuelStation.objects.all().delete()
             FuelStation.objects.bulk_create(stations, batch_size=1000)
-        # Plans cached from the old prices stop matching; cached routes stay valid.
         new_data_version()
 
         total = len(stations)
@@ -109,7 +95,6 @@ class Command(BaseCommand):
 
     @staticmethod
     def _read_us_rows(path: Path) -> tuple[list[dict], int]:
-        """Return (US rows with whitespace stripped, number of non-US rows skipped)."""
         rows, non_us = [], 0
         with path.open(newline="", encoding="utf-8") as f:
             for raw in csv.DictReader(f):
@@ -122,7 +107,7 @@ class Command(BaseCommand):
 
     @staticmethod
     def _merge_duplicates(rows: list[dict]) -> list[dict]:
-        """One row per OPIS ID; when an ID is listed more than once, keep its lowest price."""
+        """When an OPIS ID is listed more than once, keep its lowest price."""
         cheapest: dict[str, dict] = {}
         for row in rows:
             opis_id = row["OPIS Truckstop ID"]

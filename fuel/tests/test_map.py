@@ -4,7 +4,7 @@ from django.test import SimpleTestCase
 
 
 class MapPageTests(SimpleTestCase):
-    """The map page is a client of the JSON API: rendering it must never plan or route."""
+    """Rendering the page must never plan or route."""
 
     def get(self, params=None):
         with mock.patch("fuel.views.routing_client") as client, \
@@ -20,14 +20,14 @@ class MapPageTests(SimpleTestCase):
         html = response.content.decode()
         self.assertIn("https://unpkg.com/leaflet@1.9.4/dist/leaflet.js", html)
         self.assertIn('integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="', html)
-        self.assertIn("OpenStreetMap", html)  # tile attribution is required
-        # OSM blocks tile requests without a Referer; Django's default policy would strip it.
+        self.assertIn("OpenStreetMap", html)
         self.assertEqual(response.headers["Referrer-Policy"], "same-origin")
         self.assertIn('referrerPolicy: "strict-origin-when-cross-origin"', html)
         self.assertIn('<script id="api-url" type="application/json">"/api/route/"</script>', html)
         self.assertIn('<script id="places-url" type="application/json">"/api/places/"</script>', html)
-        self.assertIn('value="Chicago, IL"', html)  # form is pre-filled from the URL
-        self.assertIn('map.on("click"', html)  # click-to-plan
+        self.assertIn('value="Chicago, IL"', html)
+        self.assertIn('map.on("click"', html)
+        self.assertIn('id="stop-penalty"', html)
 
     def test_without_a_trip_it_is_just_the_form(self):
         response = self.get()
@@ -42,3 +42,8 @@ class MapPageTests(SimpleTestCase):
     def test_home_redirects_to_the_map(self):
         response = self.client.get("/")
         self.assertRedirects(response, "/map/", fetch_redirect_response=False)
+
+    def test_home_redirect_keeps_the_trip(self):
+        response = self.client.get("/", {"start": "New York, NY", "finish": "Los Angeles, CA"})
+        self.assertRedirects(response, "/map/?start=New+York%2C+NY&finish=Los+Angeles%2C+CA",
+                             fetch_redirect_response=False)

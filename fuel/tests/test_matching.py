@@ -12,15 +12,11 @@ from fuel.stations import Station, StationIndex
 from fuel.tests import osrm_fixtures, station_fixtures
 
 LAT = 35.0
-MILES_PER_DEG_LON = MILES_PER_DEG_LAT * math.cos(math.radians(LAT))  # ~56.6 at 35°N
+MILES_PER_DEG_LON = MILES_PER_DEG_LAT * math.cos(math.radians(LAT))
 
 
 def straight_route(stretches=((None, None, ("I40",)),), lon_from=-100.0, lon_to=-95.0, back_lat=None):
-    """A route along latitude 35 from lon_from to lon_to (~283 mi), optionally coming back.
-
-    stretches: (start_mile, end_mile, highways); None means "start" / "end of route".
-    back_lat: if set, the route returns west along this latitude (passes towns twice).
-    """
+    """Along latitude 35 (~283 mi); stretches are (start, end, highways), None = route end."""
     lon = np.linspace(lon_from, lon_to, 600)
     lat = np.full_like(lon, LAT)
     if back_lat is not None:
@@ -37,12 +33,10 @@ def station(opis_id, lat, lon, highways=("I40",), area=1.0):
 
 
 def north(miles):
-    """Degrees of latitude for `miles` north of the route."""
     return miles / MILES_PER_DEG_LAT
 
 
 def matched(route, stations):
-    """{opis_id: MatchedStation} for convenience."""
     index = StationIndex(stations)
     return {index.stations[m.index].opis_id: m for m in match_stations(route, index)}
 
@@ -82,12 +76,11 @@ class MatchRuleTests(SimpleTestCase):
     def test_station_on_the_route_highway(self):
         m = matched(straight_route(), [station(1, LAT + north(1), -99.0)])
         self.assertIn(1, m)
-        self.assertAlmostEqual(m[1].mile, MILES_PER_DEG_LON * 1.0, delta=1.0)  # 1° east of start
+        self.assertAlmostEqual(m[1].mile, MILES_PER_DEG_LON * 1.0, delta=1.0)
         self.assertAlmostEqual(m[1].off_route_miles, 1.0, delta=0.1)
         self.assertEqual(m[1].highway, "I40")
 
     def test_wrong_highway_is_dropped_even_when_close(self):
-        # e.g. a station at an I-35 exit in a town the route crosses on I-40
         self.assertEqual(matched(straight_route(), [station(1, LAT + north(0.5), -98, ("I35",))]), {})
 
     def test_any_of_the_station_highways_can_match(self):
@@ -95,7 +88,7 @@ class MatchRuleTests(SimpleTestCase):
         self.assertEqual(m[1].highway, "I40")
 
     def test_too_far_for_a_small_town(self):
-        # small town (radius ~0.6 mi) -> match radius ~3.6 mi; this one is 6 mi away
+        # radius ~3.6 mi
         self.assertEqual(matched(straight_route(), [station(1, LAT + north(6), -98)]), {})
 
     def test_big_city_gets_a_wider_radius(self):
@@ -113,20 +106,17 @@ class MatchRuleTests(SimpleTestCase):
         self.assertIsNone(m[1].highway)
 
     def test_highway_must_be_driven_near_the_town(self):
-        # The route is on I-40 for the first 100 miles, then US-69. A station listed on I-40
-        # near mile 170 is next to the route but not on the road the route uses there.
         route = straight_route(((None, 100, ("I40",)), (100, None, ("US69",))))
         lon_at_170 = -100 + 170 / MILES_PER_DEG_LON
         m = matched(route, [station(1, LAT, lon_at_170, ("I40",)), station(2, LAT, lon_at_170, ("US69",))])
         self.assertEqual(set(m), {2})
 
     def test_route_passing_a_town_twice_uses_the_closest_pass(self):
-        # Out along 35.00, back along 35.06 (~4.1 mi north). Town at 35.05: 3.5 mi from the
-        # outbound line, 0.7 mi from the return line.
+        # 3.5 mi from the outbound line, 0.6 mi from the return line.
         route = straight_route(back_lat=LAT + north(4.1))
         m = matched(route, [station(1, LAT + north(3.5), -98, area=math.pi * 4)])  # radius 5
         self.assertEqual(len(m), 1)
-        self.assertGreater(m[1].mile, route.distance_miles / 2)  # on the way back
+        self.assertGreater(m[1].mile, route.distance_miles / 2)
         self.assertAlmostEqual(m[1].off_route_miles, 0.6, delta=0.1)
 
     def test_route_without_highway_names_falls_back_to_distance(self):
@@ -145,8 +135,7 @@ class MatchRuleTests(SimpleTestCase):
 
 
 def brute_force(route: Route, index: StationIndex) -> dict[int, float]:
-    """The same rule written the slow, obvious way: every station against every point,
-    no grid. {station index: mile}."""
+    """The same rule the slow way: every station against every point, no grid."""
     points = resample(route)
     radii = station_radii(index)
     out = {}
@@ -164,7 +153,7 @@ class RealRouteTests(SimpleTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.index = station_fixtures.load_index()  # snapshot of the real 6,451 stations
+        cls.index = station_fixtures.load_index()
 
     def test_matches_the_brute_force_rule_exactly(self):
         for name in ("chicago_dallas", "nyc_la"):
